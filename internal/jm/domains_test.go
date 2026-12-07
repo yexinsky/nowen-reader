@@ -48,11 +48,23 @@ func TestDefaultAPIDomainsAreNotKnownDead(t *testing.T) {
 }
 
 // 域名池未刷新成功时必须回落到静态池(而不是空池),否则出网路径会直接报「无可用域名」。
+// 注意:静态池会先剔除已知半死节点(defaultSkipAPIDomains,见 docs/jm-upstream-domains.md),
+// 所以回退池 = 原静态池去掉排除项。
 func TestAPIDomainsFallbackToStaticWhenNeverRefreshed(t *testing.T) {
 	resetDomainState(t)
+	unsetSkipEnv(t)
+	want := excludeSkippedDomains(defaultAPIDomains)
 	got := apiDomainsWithUpdated()
-	if len(got) != len(defaultAPIDomains) {
-		t.Fatalf("回退池 = %v, want %v", got, defaultAPIDomains)
+	if len(got) == 0 {
+		t.Fatalf("回退池为空(want %v)", want)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("回退池 = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("回退池 = %v, want %v", got, want)
+		}
 	}
 	st := APIDomainsStatus()
 	if st.Source != "static" && st.Source != "env" {

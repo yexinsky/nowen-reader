@@ -11,8 +11,12 @@ package jm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
+	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -416,6 +420,178 @@ func (c *Client) fetchChapter(ctx context.Context, pid string) ([]byte, error) {
 	return reqGETParams(ctx, c, "/chapter", q)
 }
 
+// chapterHasImages 章节载荷是否带可用的图片清单。
+func chapterHasImages(chapter map[string]any) bool {
+	return len(chapterPageArr(chapter)) != 0
+}
+
+// fetchChapterMap 取章节载荷,并绕开上游「半死节点」(见 domains.go 降级名单)。
+//
+// 问题现场(2026-12 实测):域名池里的 www.cdnutc.cc 对 GET /chapter 返回 HTTP 200、
+// code 200、name/series/tags 全部齐全,但 images 恒为空数组;/chapter_view_template
+// 直接 500。这类响应不是错误,reqAPI 判定「成功」后直接采纳,于是:
+//   - 阅读页 pages.length===0 → 显示「本章暂无内容」;
+//   - 下载流程每章 len(paths)==0 → 报「该章节没有可下载的图片」。
+// 直到域名池轮换把该节点换下去才自己恢复,表现就像「上游换端口/换域了」。
+//
+// 口径:按池序逐个域名取,第一个带图片清单的响应即采纳;给出空清单的域名记为
+// 降级(下次自动排到池尾)。整池皆空时回退 /chapter_view_template(网页端同一份
+// 清单);仍然空说明上游这一章确实没有内容(实测 pid=1496083 各域皆空),
+// 按原语义返回空章节,前端继续显示「本章暂无内容」。
+func (c *Client) fetchChapterMap(ctx context.Context, pid string) (map[string]any, error) {
+	c.ensureInit(ctx)
+	refreshAPIDomains(ctx, c.http)
+
+	q := url.Values{}
+	q.Set("id", pid)
+	path := "/chapter?" + q.Encode()
+
+	var (
+		fallback map[string]any // 首个可解析的章节(可能没有图片清单)
+		lastErr  error
+	)
+	for _, domain := range orderDomainsByFamily(c.apiDomains(), domainFamilyChapter) {
+		data, err := c.doAPIRequest(ctx, "GET", apiProt+domain+path, nil, "")
+		if err != nil {
+			if apiErr, ok := err.(*APIError); ok {
+				// 业务错误是上游明确拒绝,换域名也不会变
+				return nil, apiErr
+			}
+			lastErr = err
+			continue
+		}
+		chapter, ok := decodeMap(data)
+		if !ok {
+			lastErr = errUpstream("章节响应解析失败", truncate(string(data), 300))
+			continue
+		}
+		if fieldStr(chapter, "name") == "" {
+			// 缺 name = 这个域名上没有该 pid(SDK raise_missing 语义)。
+			// 记下来继续换域名,避免把异常节点的空壳当成 404。
+			if fallback == nil {
+				fallback = chapter
+			}
+			continue
+		}
+		if chapterHasImages(chapter) {
+			return chapter, nil
+		}
+		// 200 + 完整元数据 + 空清单 = 该节点拿不到图片清单
+		markDomainDegraded(domain, domainFamilyChapter)
+		log.Printf("[jm] 域名 %s 的 /chapter 只返回空图片清单(pid=%s),换下一个域名", domain, pid)
+		if fallback == nil || fieldStr(fallback, "name") == "" {
+			fallback = chapter
+		}
+	}
+
+	if fallback != nil {
+		if names, scramble := c.chapterTemplateImages(ctx, pid); len(names) > 0 {
+			log.Printf("[jm] /chapter 全池无图片清单(pid=%s),已按 chapter_view_template 补齐 %d 张", pid, len(names))
+			images := make([]any, 0, len(names))
+			for _, n := range names {
+				images = append(images, n)
+			}
+			fallback["images"] = images
+			if scramble != "" {
+				fallback["scramble_id"] = scramble
+			}
+		}
+		return fallback, nil
+	}
+	if lastErr == nil {
+		return nil, errNetwork("无可用上游域名")
+	}
+	if errors.Is(lastErr, errDataNotEncrypted) {
+		return nil, lastErr
+	}
+	return nil, classifyUpstreamError(lastErr, "")
+}
+
+/* ── /chapter_view_template 兜底 ── */
+
+// chapterTemplate 网页阅读页模板里的图片清单与乱序基准。
+type chapterTemplate struct {
+	Images   []string
+	Scramble string
+}
+
+var (
+	// const result = { ... images: ['00001.webp', ...] ... }
+	chapterTemplateImagesRe = regexp.MustCompile(`(?s)images["']?\s*:\s*\[(.*?)\]`)
+	// 清单里的文件名(带图片后缀,避免把其它字符串当页)
+	chapterTemplateFileRe = regexp.MustCompile(`["']([0-9A-Za-z._-]+\.(?:webp|jpg|jpeg|png|gif))["']`)
+	// var scramble_id = 220980;
+	chapterTemplateScrambleRe = regexp.MustCompile(`scramble_id\s*=\s*["']?(\d+)`)
+)
+
+// parseChapterTemplate 从 /chapter_view_template 的 HTML 里抽图片清单与 scramble_id。
+// 页面把清单内嵌为 JS 字面量(`const result = { images: [...] }`),没有 JSON 接口;
+// 抽不到清单时返回空,由调用方按「该章确实没有内容」处理。
+func parseChapterTemplate(html string) chapterTemplate {
+	var out chapterTemplate
+	if m := chapterTemplateImagesRe.FindStringSubmatch(html); len(m) == 2 {
+		for _, f := range chapterTemplateFileRe.FindAllStringSubmatch(m[1], -1) {
+			if len(f) == 2 && f[1] != "" {
+				out.Images = append(out.Images, f[1])
+			}
+		}
+	}
+	if m := chapterTemplateScrambleRe.FindStringSubmatch(html); len(m) == 2 {
+		out.Scramble = m[1]
+	}
+	return out
+}
+
+// fetchChapterTemplate GET /chapter_view_template?id={pid}。
+// 密钥是 appTokenSecret2 且必须用新鲜 ts(crypto.go 的口径),响应是 HTML 而不是
+// 加密 JSON 信封,所以不能走 doAPIRequest。
+func (c *Client) fetchChapterTemplate(ctx context.Context, domain, pid string) (chapterTemplate, error) {
+	ts := timeStamp()
+	token, tokenparam := tokenAndTokenparam(ts, c.currentAppVersion(), appTokenSecret2)
+	q := url.Values{}
+	q.Set("id", pid)
+	endpoint := apiProt + domain + "/chapter_view_template?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return chapterTemplate{}, err
+	}
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	req.Header.Set("User-Agent", appUserAgent)
+	req.Header.Set("token", token)
+	req.Header.Set("tokenparam", tokenparam)
+	for k, v := range c.cookiesSnapshot() {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return chapterTemplate{}, err
+	}
+	defer resp.Body.Close()
+	raw, err := readHTTPBody(resp)
+	if err != nil {
+		return chapterTemplate{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return chapterTemplate{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 120))
+	}
+	return parseChapterTemplate(string(raw)), nil
+}
+
+// chapterTemplateImages 在域名池里找一个能给出模板图片清单的节点。
+func (c *Client) chapterTemplateImages(ctx context.Context, pid string) ([]string, string) {
+	for _, domain := range orderDomainsByFamily(c.apiDomains(), domainFamilyChapter) {
+		tpl, err := c.fetchChapterTemplate(ctx, domain, pid)
+		if err != nil {
+			log.Printf("[jm] /chapter_view_template 兜底失败(domain=%s pid=%s): %v", domain, pid, err)
+			continue
+		}
+		if len(tpl.Images) > 0 {
+			return tpl.Images, tpl.Scramble
+		}
+	}
+	return nil, ""
+}
+
 // ComicDetail #14 漫画详情:GET /album?id={aid}(上游 name 为空 → 3001)。
 func (c *Client) ComicDetail(ctx context.Context, aid string) (any, error) {
 	data, err := c.fetchAlbum(ctx, aid)
@@ -429,13 +605,9 @@ func (c *Client) ComicDetail(ctx context.Context, aid string) (any, error) {
 // (上游 /chapter 已带 scramble_id,chapter_view_template 可跳过),伴随
 // GET /album?id={album_id} 拿章节顺序(hasNext/nextPid/epIndex 来源)。
 func (c *Client) PhotoDetail(ctx context.Context, pid string) (any, error) {
-	chapterData, err := c.fetchChapter(ctx, pid)
+	chapter, err := c.fetchChapterMap(ctx, pid)
 	if err != nil {
 		return nil, err
-	}
-	chapter, ok := decodeMap(chapterData)
-	if !ok {
-		return nil, errUpstream("章节响应解析失败", truncate(string(chapterData), 300))
 	}
 	if fieldStr(chapter, "name") == "" {
 		// SDK fetch_detail_entity:缺 name → raise_missing → 3001

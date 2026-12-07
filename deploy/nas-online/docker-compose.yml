@@ -44,6 +44,9 @@ services:
       # 上游域名池覆盖（兜底用，逗号分隔）
       # - JM_API_DOMAINS=www.cdnhjk.net,www.cdngwc.cc
       # - JM_IMAGE_DOMAINS=cdn-msp.jmapiproxy1.cc,cdn-msp.jmapiproxy2.cc
+      # 半死节点排除名单（覆盖代码内置表；空串=一个都不排除，删掉该行=用内置表）
+      # 记录与复检方法：docs/jm-upstream-domains.md
+      # - JM_API_SKIP_DOMAINS=www.cdnutc.cc
     deploy:
       resources:
         limits:

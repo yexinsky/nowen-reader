@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -129,6 +130,145 @@ func refreshAPIDomainsIfDeadDomain(ctx context.Context, httpClient *http.Client)
 	refreshAPIDomainsForce(ctx, httpClient)
 }
 
+// 上游「半死节点」降级名单。
+//
+// 现象(2026-12 实测):域名池里的 www.cdnutc.cc 对 GET /chapter 返回 HTTP 200、
+// code 200、name/series/tags 齐全,但 images 恒为空数组;/chapter_view_template
+// 直接 500。/latest 也是能解析但 list 为空。
+//
+// 它不触发 isDeadDomainError(既不是 404/5xx,也不是非 JSON 信封),reqAPI 会把
+// 这份"成功但空"的载荷当结果交给上层:阅读器显示「本章暂无内容」(前端
+// pages.length===0 分支),下载器每章报「该章节没有可下载的图片」,而域名池要
+// 等 TTL 轮换才会自己好。这类节点只能按载荷语义识别,所以按「域名+端点族」
+// 记一份短 TTL 名单:命中时把该域名排到池尾,后续请求不必每章都先付一次空响应。
+var (
+	degradedMu sync.Mutex
+	degradedAt = map[string]time.Time{}
+)
+
+const (
+	// degradedDomainTTL 降级标记有效期。到期自动重新参与首选:上游修好节点后
+	// 最多这么久就能自愈,不必重启进程。
+	degradedDomainTTL = 10 * time.Minute
+	// domainFamilyChapter /chapter 图片清单端点族(按族隔离:实测 cdnutc.cc 只是
+	// 拿不到图片清单,/album 的章节序列、详情字段都正常)。
+	domainFamilyChapter = "chapter"
+)
+
+func degradedKey(domain, family string) string { return domain + "|" + family }
+
+// markDomainDegraded 记录 domain 在 family 端点族上"响应成功但没有内容"。
+func markDomainDegraded(domain, family string) {
+	if domain == "" || family == "" {
+		return
+	}
+	degradedMu.Lock()
+	degradedAt[degradedKey(domain, family)] = time.Now()
+	degradedMu.Unlock()
+}
+
+// domainDegraded 该域名在 family 上是否仍在降级期(过期即清除)。
+func domainDegraded(domain, family string) bool {
+	if domain == "" || family == "" {
+		return false
+	}
+	key := degradedKey(domain, family)
+	degradedMu.Lock()
+	defer degradedMu.Unlock()
+	at, ok := degradedAt[key]
+	if !ok {
+		return false
+	}
+	if time.Since(at) > degradedDomainTTL {
+		delete(degradedAt, key)
+		return false
+	}
+	return true
+}
+
+// orderDomainsByFamily 把 family 上已知降级的域名排到池尾,其余保持原相对顺序。
+// family 为空时按原顺序返回(不做任何降级重排)。
+func orderDomainsByFamily(domains []string, family string) []string {
+	if family == "" || len(domains) == 0 {
+		return domains
+	}
+	healthy := make([]string, 0, len(domains))
+	flagged := make([]string, 0, len(domains))
+	for _, d := range domains {
+		if domainDegraded(d, family) {
+			flagged = append(flagged, d)
+			continue
+		}
+		healthy = append(healthy, d)
+	}
+	return append(healthy, flagged...)
+}
+
+// degradedDomainsSnapshot 当前降级名单副本(供 /health 观测;顺带清理过期项)。
+func degradedDomainsSnapshot() []string {
+	now := time.Now()
+	degradedMu.Lock()
+	defer degradedMu.Unlock()
+	out := make([]string, 0, len(degradedAt))
+	for k, at := range degradedAt {
+		if now.Sub(at) > degradedDomainTTL {
+			delete(degradedAt, k)
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// 已知半死节点:固化排除名单(逐条证据与复检方法见 docs/jm-upstream-domains.md)。
+//
+// 与上面 10 分钟 TTL 的运行时降级名单互补:那是「刚撞上、还在观察」的临时标记;
+// 这里是「已复现多次、结论稳定」的固化条目——进程一启动就不把请求浪费在它上面,
+// 也不会因为降级 TTL 到期又轮到它当首选(否则每 10 分钟就会再空一遍)。
+//
+// 上游可能修好节点:改这张表即可恢复,或用 JM_API_SKIP_DOMAINS 覆盖
+// (写空串 = 一个都不排除)。复检命令见 docs/jm-upstream-domains.md。
+var defaultSkipAPIDomains = []string{
+	// 2026-12 实测:HTTP 200 + code 200 + 元数据齐全,但 /chapter 的 images 恒为空,
+	// /chapter_view_template 直接 500,/latest 能解析但 list 为空。
+	"www.cdnutc.cc",
+}
+
+// skipAPIDomains 生效的排除名单:JM_API_SKIP_DOMAINS 覆盖(逗号分隔,空串=不排除)。
+func skipAPIDomains() []string {
+	if env, ok := os.LookupEnv("JM_API_SKIP_DOMAINS"); ok {
+		return splitDomains(env)
+	}
+	return defaultSkipAPIDomains
+}
+
+// excludeSkippedDomains 从池里剔除已知半死域。若剔完一个不剩(上游只剩这些域),
+// 宁可保留原池并记日志,也不让池变空使所有请求无域可用。
+func excludeSkippedDomains(domains []string) []string {
+	skip := skipAPIDomains()
+	if len(skip) == 0 || len(domains) == 0 {
+		return domains
+	}
+	blocked := make(map[string]struct{}, len(skip))
+	for _, d := range skip {
+		if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
+			blocked[d] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(domains))
+	for _, d := range domains {
+		if _, bad := blocked[strings.ToLower(strings.TrimSpace(d))]; bad {
+			continue
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		log.Printf("[jm] 排除名单吃掉了整个域名池(%s),本次不排除", strings.Join(skip, ","))
+		return domains
+	}
+	return out
+}
+
 // fetchAPIDomains 依次尝试更新服务(SDK req_api_domain_server 语义):
 // GET 文本 → 去开头非 ASCII 字符 → AES 解密(key = md5(仅 apiDomainServerSecret),ts 前缀为空)
 // → JSON {"Server": [...]}。
@@ -181,18 +321,19 @@ func fetchAPIDomains(ctx context.Context, httpClient *http.Client) ([]string, er
 	return nil, lastErr
 }
 
-// apiDomainsWithUpdated 返回生效的 API 域名池(优先级:env 覆盖 > 动态更新 > 静态默认)。
+// apiDomainsWithUpdated 返回生效的 API 域名池(优先级:env 覆盖 > 动态更新 > 静态默认),
+// 并剔除已知半死节点(defaultSkipAPIDomains / JM_API_SKIP_DOMAINS)。
 func apiDomainsWithUpdated() []string {
 	if override := apiDomainsOverride(); len(override) > 0 {
-		return override
+		return excludeSkippedDomains(override)
 	}
 	domainMu.Lock()
 	updated := append([]string(nil), domainUpdated...)
 	domainMu.Unlock()
 	if len(updated) > 0 {
-		return updated
+		return excludeSkippedDomains(updated)
 	}
-	return defaultAPIDomains
+	return excludeSkippedDomains(defaultAPIDomains)
 }
 
 // APIDomainStatus 域名池当前状态,供 /api/jm/health 观测
@@ -200,6 +341,10 @@ func apiDomainsWithUpdated() []string {
 type APIDomainStatus struct {
 	// Active 当前生效的域名池(第一名即首选)。
 	Active []string `json:"active"`
+	// Degraded 当前处于降级期的「域名|端点族」条目(半死节点,见 degradedDomainTTL)。
+	Degraded []string `json:"degraded,omitempty"`
+	// Skipped 已知半死节点的固化排除名单(见 defaultSkipAPIDomains / docs/jm-upstream-domains.md)。
+	Skipped []string `json:"skipped,omitempty"`
 	// Source 生效来源:env / dynamic / static。
 	Source string `json:"source"`
 	// RefreshedAt 上次从更新服务拉取(无论成败)的时刻,零值表示还没试过。
@@ -227,6 +372,8 @@ func APIDomainsStatus() APIDomainStatus {
 	msg, _ := domainErr.Load().(string)
 	st := APIDomainStatus{
 		Active:      apiDomainsWithUpdated(),
+		Degraded:    degradedDomainsSnapshot(),
+		Skipped:     skipAPIDomains(),
 		Source:      source,
 		RefreshedAt: triedAt,
 		Error:       msg,

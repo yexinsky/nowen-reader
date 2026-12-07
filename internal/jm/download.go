@@ -490,7 +490,15 @@ func (m *DownloadManager) run(t *DownloadTask, pids []string) {
 		}
 	}
 	m.mu.Unlock()
-	if totalImages > 0 && doneImages == 0 {
+	if totalImages == 0 {
+		// 每章都「没有可下载的图片」:上游返回了空图片清单(半死节点/受限章节),
+		// 或者整本都不给图。这里绝不能继续打包归档——旧行为会在 totalImages==0 时
+		// 混过下面的判断,打出一个空 zip 并标成功,书库于是多出一本 0 页的漫画,
+		// 打开就是空的。
+		m.finish(t.ID, DownloadFailed, "全部章节都没有可用图片:上游返回的章节图片清单为空")
+		return
+	}
+	if doneImages == 0 {
 		m.finish(t.ID, DownloadFailed, "全部章节下载失败")
 		return
 	}
