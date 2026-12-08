@@ -80,6 +80,76 @@ func RemoveIgnoredLibraryContents(items []ComicSourceIdentity) error {
 	return updateIgnoredLibraryContents(items, false)
 }
 
+// ClearIgnoredLibraryContent drops one tombstone by source path and reports
+// whether a row was actually removed. Archive producers (JM/PicACG downloads,
+// uploads) use it to re-claim a path that a previous record-only deletion hid:
+// without this the insert trigger keeps swallowing the rescanned row forever.
+func ClearIgnoredLibraryContent(libraryID, relativePath string) (bool, error) {
+	libraryID = strings.TrimSpace(libraryID)
+	normalized, err := normalizeIgnoredRelativePath(relativePath)
+	if err != nil || libraryID == "" {
+		return false, err
+	}
+	if err := ensureIgnoredContentSchema(); err != nil {
+		return false, err
+	}
+	res, err := db.Exec(`
+		DELETE FROM "LibraryIgnoredContent"
+		WHERE "libraryId" = ? AND "relativePath" = ?
+	`, libraryID, normalized)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+// IgnoredLibraryContentsAmong reports which of the given source paths still
+// carry a tombstone. Scanners use it to explain an insert that produced no row
+// instead of silently reporting "added" for a file the trigger rejected.
+func IgnoredLibraryContentsAmong(libraryID string, relativePaths []string) ([]string, error) {
+	libraryID = strings.TrimSpace(libraryID)
+	if libraryID == "" || len(relativePaths) == 0 {
+		return nil, nil
+	}
+	normalized := make([]string, 0, len(relativePaths))
+	seen := make(map[string]struct{}, len(relativePaths))
+	for _, rel := range relativePaths {
+		clean, err := normalizeIgnoredRelativePath(rel)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		normalized = append(normalized, clean)
+	}
+	if len(normalized) == 0 {
+		return nil, nil
+	}
+
+	blocked := make([]string, 0, 4)
+	for _, rel := range normalized {
+		var hit int
+		if err := db.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM "LibraryIgnoredContent"
+				WHERE "libraryId" = ? AND "relativePath" = ?
+			)
+		`, libraryID, rel).Scan(&hit); err != nil {
+			return nil, err
+		}
+		if hit != 0 {
+			blocked = append(blocked, rel)
+		}
+	}
+	return blocked, nil
+}
+
 func updateIgnoredLibraryContents(items []ComicSourceIdentity, ignored bool) error {
 	if len(items) == 0 {
 		return nil

@@ -48,6 +48,7 @@ func picaDownloads() *pica.DownloadManager {
 				return // 测试目录/非书库目录:不入库、不打标
 			}
 			go func() {
+				jmClaimDownloadedArchive(t.LibraryID, t.ZipName)
 				jmScanLibraryAfterDownload(t.LibraryID)
 				jmRefreshComicMetrics(t.LibraryID, t.ZipName, t.ZipPath, t.ZipSize)
 				picaApplyTagsWhenComicExists(t)

@@ -165,6 +165,7 @@ func jmDownloads() *jm.DownloadManager {
 				return // 测试目录/非书库目录:不入库、不打标
 			}
 			go func() {
+				jmClaimDownloadedArchive(t.LibraryID, t.ZipName)
 				jmScanLibraryAfterDownload(t.LibraryID)
 				jmRefreshComicMetrics(t.LibraryID, t.ZipName, t.ZipPath, t.ZipSize)
 				jmApplyTagsWhenComicExists(t)
@@ -172,6 +173,25 @@ func jmDownloads() *jm.DownloadManager {
 		})
 	})
 	return dl
+}
+
+// jmClaimDownloadedArchive 归档落盘后先解除同名「保留文件删除」墓碑。
+// 记录级删除(deleteFiles=false)会给 (libraryId, relativePath) 写墓碑,Comic 插入触发器
+// 据此静默 RAISE(IGNORE);若不先清除,重新下载/覆盖同一本时 zip 明明在盘上,
+// 扫描却永远插不进书库,表现为「下载成功但书库看不到」。
+// 下载是用户的显式写入意图,优先级高于历史上的墓碑。失败只记日志,不阻断入库流程。
+func jmClaimDownloadedArchive(libraryID, zipName string) {
+	if libraryID == "" || zipName == "" {
+		return
+	}
+	cleared, err := store.ClearIgnoredLibraryContent(libraryID, zipName)
+	if err != nil {
+		log.Printf("[jm] 解除归档墓碑失败(library=%s, file=%s): %v", libraryID, zipName, err)
+		return
+	}
+	if cleared {
+		log.Printf("[jm] 已解除同名归档的删除墓碑,重新纳入书库(library=%s, file=%s)", libraryID, zipName)
+	}
 }
 
 // jmScanLibraryAfterDownload 归档后触发书库扫描(全局同一时刻只允许一个扫描,

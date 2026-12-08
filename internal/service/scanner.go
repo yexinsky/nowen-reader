@@ -564,6 +564,7 @@ func quickSync() (added, removed int) {
 	tx.Commit()
 
 	// Batch insert new comics
+	blockedInserts := 0
 	if len(toAdd) > 0 {
 		// 构建文件 ID 到来源的映射
 		fileLibraryMap := make(map[string]string, len(filesOnDisk))
@@ -578,8 +579,12 @@ func quickSync() (added, removed int) {
 			if end > len(toAdd) {
 				end = len(toAdd)
 			}
-			if err := store.BulkCreateComicsWithSource(toAdd[i:end], fileSourceMap, fileLibraryMap); err != nil {
+			batch := toAdd[i:end]
+			if err := store.BulkCreateComicsWithSource(batch, fileSourceMap, fileLibraryMap); err != nil {
+				log.Printf("[quick-sync] Failed to insert %d comics: %v", len(batch), err)
+				continue
 			}
+			blockedInserts += reportTombstonedInserts(batch, fileLibraryMap)
 		}
 	}
 
@@ -616,10 +621,47 @@ func quickSync() (added, removed int) {
 	}
 
 	if len(toAdd) > 0 || len(toRemove) > 0 {
-		log.Printf("[quick-sync] Added %d, removed %d", len(toAdd), len(toRemove))
+		if blockedInserts > 0 {
+			log.Printf("[quick-sync] Added %d, removed %d, blocked %d (删除墓碑阻止入库)", len(toAdd)-blockedInserts, len(toRemove), blockedInserts)
+		} else {
+			log.Printf("[quick-sync] Added %d, removed %d", len(toAdd), len(toRemove))
+		}
 	}
 
 	return len(toAdd), len(toRemove)
+}
+
+// reportTombstonedInserts 解释「扫描认为新增、插入却查无此行」的情形:
+// 记录级删除留下的 LibraryIgnoredContent 墓碑会让 BEFORE INSERT 触发器静默
+// RAISE(IGNORE),旧实现照样把该文件计入 Added,日志看着一切正常而书库永远缺这一本。
+// 这里逐库回查墓碑并显式告警,把静默失败变成可诊断日志。
+func reportTombstonedInserts(batch []struct {
+	ID       string
+	Filename string
+	Title    string
+	FileSize int64
+}, fileLibraryMap map[string]string) int {
+	blockedTotal := 0
+	byLibrary := make(map[string][]string, 4)
+	for _, item := range batch {
+		libraryID := strings.TrimSpace(fileLibraryMap[item.ID])
+		if libraryID == "" {
+			continue
+		}
+		byLibrary[libraryID] = append(byLibrary[libraryID], item.Filename)
+	}
+	for libraryID, names := range byLibrary {
+		blocked, err := store.IgnoredLibraryContentsAmong(libraryID, names)
+		if err != nil {
+			log.Printf("[quick-sync] Failed to check ignored-content tombstones for library %s: %v", libraryID, err)
+			continue
+		}
+		for _, rel := range blocked {
+			blockedTotal++
+			log.Printf("[quick-sync] 文件被删除墓碑挡住,未入库(library=%s, file=%s):该路径曾做过「删除记录但保留文件」,重新下载/重新上传会自动解除", libraryID, rel)
+		}
+	}
+	return blockedTotal
 }
 
 func recordDelegatedToAnotherLibrary(lib model.Library, relativePath string, ownership *LibraryOwnership) bool {
