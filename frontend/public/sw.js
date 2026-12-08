@@ -6,7 +6,9 @@ const SCOPE_KEY = SW_SCOPE_PATH ? SW_SCOPE_PATH.replace(/[^a-zA-Z0-9_-]/g, "_") 
 
 const CACHE_NAME = `nowen-reader-${SCOPE_KEY}-v4`;
 const STATIC_CACHE = `nowen-static-${SCOPE_KEY}-v4`;
-const IMAGE_CACHE = `nowen-images-${SCOPE_KEY}-v6`;
+// v7: 旧版把「纯色扉页生成的纯黑/纯白封面」和文字占位图按 cache-first 缓存了 30 天，
+// 服务端修好封面后浏览器仍然显示旧图。提升版本号让 activate 阶段清掉旧缓存。
+const IMAGE_CACHE = `nowen-images-${SCOPE_KEY}-v7`;
 const API_CACHE = `nowen-api-${SCOPE_KEY}-v3`;
 const CURRENT_CACHES = [CACHE_NAME, STATIC_CACHE, IMAGE_CACHE, API_CACHE];
 const CACHE_PREFIXES = ["nowen-reader", "nowen-static", "nowen-images", "nowen-api"];
@@ -66,9 +68,17 @@ self.addEventListener("fetch", (event) => {
   // API requests: Network first, fallback to cache
   const isApiCall = url.pathname.endsWith("/api") || url.pathname.includes("/api/");
   if (isApiCall) {
-    // Cache comic thumbnails and pages aggressively
-    if (url.pathname.includes("/thumbnail") || url.pathname.includes("/page/")) {
+    // 漫画页面（正文）内容不会变，可以长期缓存。
+    if (url.pathname.includes("/page/")) {
       event.respondWith(cacheFirstStrategy(request, IMAGE_CACHE, 30 * 24 * 60 * 60));
+      return;
+    }
+
+    // 封面（缩略图）会被重新生成（换封面、修复纯黑/纯白占位图），
+    // 30 天的 cache-first 会让用户一直看到旧图，这里收敛到 12 小时，
+    // 并且在返回缓存的同时后台静默刷新（stale-while-revalidate）。
+    if (url.pathname.includes("/thumbnail")) {
+      event.respondWith(staleWhileRevalidateStrategy(request, IMAGE_CACHE, 12 * 60 * 60));
       return;
     }
 
@@ -151,6 +161,34 @@ async function cacheFirstStrategy(request, cacheName, maxAge) {
     return cached;
   }
   return fetchAndCache(request, cacheName);
+}
+
+// Stale-while-revalidate：先给缓存（秒开），同时后台拉新版本覆盖缓存。
+// 用于会被服务端重新生成的内容（例如漫画封面）：用户最多多看一眼旧图，
+// 下一次刷新就是新的，不会因为 30 天 cache-first 永久卡在坏图上。
+async function staleWhileRevalidateStrategy(request, cacheName, maxAge) {
+  const cached = await caches.match(request);
+  if (cached && (!cached.ok || cached.status !== 200)) {
+    try {
+      const cache = await caches.open(cacheName);
+      await cache.delete(request);
+    } catch {}
+    return fetchAndCache(request, cacheName);
+  }
+
+  const refresh = fetchAndCache(request, cacheName).catch(() => undefined);
+  if (!cached) return refresh;
+
+  if (maxAge) {
+    const dateHeader = cached.headers.get("sw-cache-date");
+    if (dateHeader) {
+      const cacheDate = new Date(dateHeader).getTime();
+      if (Date.now() - cacheDate > maxAge * 1000) {
+        return refresh;
+      }
+    }
+  }
+  return cached;
 }
 
 // Network-first strategy (good for dynamic content)
