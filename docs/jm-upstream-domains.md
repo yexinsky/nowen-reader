@@ -43,7 +43,7 @@
 ### 3.1 看运行时状态(最快)
 
 ```bash
-curl -s http://<NAS>:6681/api/jm/health | jq '.data.apiDomains // .apiDomains'
+curl -s http://<NAS>:6680/api/jm/health | jq '.data.apiDomains // .apiDomains'
 ```
 
 关注三个字段:
