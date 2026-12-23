@@ -20,13 +20,13 @@ import {
   Loader2,
   Tag,
   Trash2,
-  X,
   XCircle,
 } from "lucide-react";
 import { cancelJmDownload, removeJmDownload, useJmDownloadCenter } from "@/lib/jm/downloads";
 import type { JmDownloadChapter, JmDownloadTask } from "@/lib/jm/types";
 import { JmDownloadDialog, type JmDownloadBatchItem } from "@/components/jm/download/DownloadDialog";
 import type { JmEpisode } from "@/lib/jm/types";
+import { SheetBody, SheetHeader, SheetOverlay, sheetCardClass } from "@/components/Sheet";
 
 /* ── 文案与进度口径 ── */
 
@@ -70,7 +70,18 @@ function isActive(status: string): boolean {
 
 /* ── 单任务卡片 ── */
 
-function TaskCard({ task, onCancel, onRemove }: { task: JmDownloadTask; onCancel: () => void; onRemove: () => void }) {
+function TaskCard({
+  task,
+  onCancel,
+  onRemove,
+  highlighted = false,
+}: {
+  task: JmDownloadTask;
+  onCancel: () => void;
+  onRemove: () => void;
+  /** 详情页打开时:本作任务加高亮环,一眼区分于其他漫画的任务 */
+  highlighted?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const { percent, text } = taskProgress(task);
   const failedChapters = task.chapters.filter((c) => c.state === "failed");
@@ -85,7 +96,11 @@ function TaskCard({ task, onCancel, onRemove }: { task: JmDownloadTask; onCancel
           : "text-accent";
 
   return (
-    <div className="rounded-lg border border-border/60 bg-background p-3">
+    <div
+      className={`rounded-lg border bg-background p-3 ${
+        highlighted ? "border-accent/50 ring-1 ring-accent/20" : "border-border/60"
+      }`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-foreground" title={task.title || task.aid}>
@@ -206,42 +221,44 @@ function TaskCard({ task, onCancel, onRemove }: { task: JmDownloadTask; onCancel
 
 /* ── 任务面板 ── */
 
-export function JmDownloadTasksPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function JmDownloadTasksPanel({
+  open,
+  onClose,
+  highlightAid,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** 详情页传当前作品 aid:该作品的任务置顶并高亮,其余按状态排序 */
+  highlightAid?: string;
+}) {
   const { tasks, activeCount } = useJmDownloadCenter();
 
-  const sorted = useMemo(
-    () => [...tasks].sort((a, b) => Number(isActive(b.status)) - Number(isActive(a.status))),
-    [tasks]
-  );
+  const sorted = useMemo(() => {
+    const rank = (t: JmDownloadTask) => (t.aid === highlightAid ? -1 : isActive(t.status) ? 0 : 1);
+    return [...tasks].sort((a, b) => rank(a) - rank(b));
+  }, [tasks, highlightAid]);
 
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/50 backdrop-blur-[2px] sm:items-center"
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl sm:rounded-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-3">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Download className="h-4 w-4 text-accent" />
-            下载任务
-            {activeCount > 0 && <span className="text-xs font-normal text-muted">{activeCount} 进行中</span>}
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-background hover:text-foreground"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+    <SheetOverlay onClose={onClose}>
+      <div className={sheetCardClass} onClick={(e) => e.stopPropagation()}>
+        <SheetHeader
+          title={
+            <>
+              <Download className="h-4 w-4 shrink-0 text-accent" />
+              下载任务
+            </>
+          }
+          extra={
+            activeCount > 0 ? (
+              <span className="shrink-0 text-xs font-normal text-muted">{activeCount} 进行中</span>
+            ) : null
+          }
+          onClose={onClose}
+        />
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3">
+        <SheetBody className="space-y-2 px-4 py-3">
           {sorted.length === 0 ? (
             <p className="py-10 text-center text-sm text-muted">暂无下载任务</p>
           ) : (
@@ -249,14 +266,15 @@ export function JmDownloadTasksPanel({ open, onClose }: { open: boolean; onClose
               <TaskCard
                 key={task.id}
                 task={task}
+                highlighted={!!highlightAid && task.aid === highlightAid}
                 onCancel={() => void cancelJmDownload(task.id)}
                 onRemove={() => void removeJmDownload(task.id)}
               />
             ))
           )}
-        </div>
+        </SheetBody>
       </div>
-    </div>
+    </SheetOverlay>
   );
 }
 
@@ -277,10 +295,11 @@ export function JmDownloadTasksButton() {
         onClick={() => setOpen(true)}
         aria-label="下载任务"
         title="查看下载队列"
-        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-sm text-muted transition-colors hover:bg-card-hover hover:text-foreground"
+        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-sm text-muted transition-colors hover:bg-card-hover hover:text-foreground sm:px-3"
       >
         <Download className="h-4 w-4" />
-        下载任务
+        {/* 手机上只留图标:与返回按钮一起把页头标题的位置让出来 */}
+        <span className="hidden sm:inline">下载任务</span>
         {activeCount > 0 && (
           <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">
             {activeCount > 99 ? "99+" : activeCount}

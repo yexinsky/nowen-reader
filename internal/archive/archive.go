@@ -93,6 +93,10 @@ func runPdfTool(name string, args ...string) ([]byte, error) {
 type Entry struct {
 	Name        string
 	IsDirectory bool
+	// Size 是归档头里声明的解压后字节数；SizeKnown 为 false 时视为未知（7z/PDF 渲染页等）。
+	// 缩略图生成用它跳过 0 字节脏页（JM 下载中断会留下空条目）。
+	Size      int64
+	SizeKnown bool
 }
 
 // Reader is the interface for reading archive contents.
@@ -252,6 +256,16 @@ func NewReader(fp string) (Reader, error) {
 // GetImageEntries returns a sorted list of image file entry names from an archive.
 func GetImageEntries(r Reader) []string {
 	var images []string
+	for _, e := range GetImageEntriesWithSize(r) {
+		images = append(images, e.Name)
+	}
+	return images
+}
+
+// GetImageEntriesWithSize 与 GetImageEntries 相同，但保留归档头里声明的解压后大小，
+// 供缩略图/首页选取时跳过 0 字节脏页（JM 下载中断会留下空条目）。
+func GetImageEntriesWithSize(r Reader) []Entry {
+	var images []Entry
 	for _, e := range r.ListEntries() {
 		if e.IsDirectory {
 			continue
@@ -262,11 +276,11 @@ func GetImageEntries(r Reader) []string {
 			continue
 		}
 		if config.IsImageFile(e.Name) {
-			images = append(images, e.Name)
+			images = append(images, e)
 		}
 	}
 	sort.Slice(images, func(i, j int) bool {
-		return naturalLess(images[i], images[j])
+		return naturalLess(images[i].Name, images[j].Name)
 	})
 	return images
 }
@@ -347,6 +361,8 @@ func newZipReader(filepath string) (*zipReader, error) {
 		entries = append(entries, Entry{
 			Name:        f.Name,
 			IsDirectory: f.FileInfo().IsDir(),
+			Size:        int64(f.UncompressedSize64),
+			SizeKnown:   true,
 		})
 		entryMap[f.Name] = f
 	}
@@ -419,9 +435,16 @@ func newRarReader(fp string) (*rarReader, error) {
 
 		// Normalize path separators (RAR files from Windows may use backslashes)
 		name := strings.ReplaceAll(header.Name, "\\", "/")
+		size := header.UnPackedSize
+		sizeKnown := !header.UnKnownSize
+		if !sizeKnown {
+			size = 0
+		}
 		r.entries = append(r.entries, Entry{
 			Name:        name,
 			IsDirectory: header.IsDir,
+			Size:        size,
+			SizeKnown:   sizeKnown,
 		})
 	}
 

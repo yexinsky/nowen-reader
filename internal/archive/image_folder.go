@@ -70,9 +70,18 @@ func newImageFolderReader(dirPath string) (*imageFolderReader, error) {
 		// 统一使用正斜杠
 		relPath = filepath.ToSlash(relPath)
 
+		var size int64
+		sizeKnown := false
+		if fi, statErr := d.Info(); statErr == nil {
+			size = fi.Size()
+			sizeKnown = true
+		}
+
 		r.entries = append(r.entries, Entry{
 			Name:        relPath,
 			IsDirectory: false,
+			Size:        size,
+			SizeKnown:   sizeKnown,
 		})
 		return nil
 	})

@@ -213,12 +213,17 @@ export interface JmHistoryReport {
 export type JmImageQuality = "high" | "medium" | "low";
 
 export interface JmSettings {
+  /** 上游代理(必填):在线源必须经代理访问,不支持直连 */
   proxy: string;
   imageQuality: JmImageQuality;
   /** 批量下载默认归档目录(书库管理中的目录;空 = 用内置测试目录) */
   downloadDir: string;
   /** 下载入库后自动把 JM 标签挂到书库漫画(私有扩展,默认开) */
   downloadTags: boolean;
+  /** 阅读器进章节一律从第 1 页开始,忽略服务端记录的续读页(默认关) */
+  startFromFirstPage: boolean;
+  /** 在线源必须经代理(服务端下发,恒为 true),前端据此把代理输入框当必填项 */
+  proxyRequired?: boolean;
   mock: boolean;
 }
 
@@ -305,6 +310,18 @@ export interface JmDownloadStartParams {
   /** 指定章节;缺省 = 全部章节 */
   pids?: string[];
   destDir: string;
+  /** 目标目录已存在同名归档时,确认覆盖(缺省 false → 后端返回 409) */
+  overwrite?: boolean;
+}
+
+/** 重复下载预检结果(GET /downloads/check)。 */
+export interface JmDownloadCheck {
+  /** 归档绝对路径 */
+  path: string;
+  /** 归档文件名(含扩展名) */
+  name: string;
+  /** 是否已存在(存在即会被覆盖) */
+  exists: boolean;
 }
 
 /* ── 错误码(§0.3) ── */

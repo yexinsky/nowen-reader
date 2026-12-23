@@ -11,8 +11,11 @@ package jm
 // 章节目录为「第NN话[_标题]」,页面文件为 NNNN.jpg(4 位零填充,阅读顺序)。
 //
 // 安全边界:所有中间产物只写在 <DataDir>/jm/download-tmp/<taskID> 自有沙箱内,
-// 结束(成功/失败/取消)一律整体删除;归档只在调用方给定的白名单目录内新建文件,
-// 同名时递增后缀,绝不覆盖或删除目标目录中的既有文件。
+// 结束(成功/失败/取消)一律整体删除;归档只在调用方给定的白名单目录内写入。
+//
+// 归档口径:同一作品固定落到「标题.zip」。重复下载同一本时原子替换该文件
+// (先写同目录临时名再 rename),书库按 relativePath 定位到同一条记录,不会
+// 产生「标题 (2).zip」这类副本;是否允许覆盖由 HTTP 层预检后显式确认。
 
 import (
 	"archive/zip"
@@ -24,51 +27,37 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+
+	"github.com/nowen-reader/nowen-reader/internal/dlarchive"
+	"github.com/nowen-reader/nowen-reader/internal/namesafe"
 )
 
-/* ── 名称清洗(JMComic-qt ToolUtil.GetCanSaveName 逐句移植) ── */
+// SanitizeName/SafeName/fitPathName 名称清洗(实现抽到 internal/namesafe 供多在线源共用)。
+const (
+	maxNameRunes   = namesafe.MaxNameRunes
+	maxFullPathLen = namesafe.MaxFullPathLen
+)
 
-// maxNameRunes 单级名称字符数上限:254//3-1 = 83。
-// 依据为 UTF-8 下 CJK 单字 3 字节,83×3=249 ≤ 255 的文件名字节上限。
-const maxNameRunes = 254/3 - 1
+func SanitizeName(name string) string { return namesafe.SanitizeName(name) }
 
-// maxFullPathLen 全路径字节预算:Windows MAX_PATH=260,预留扩展名/同名序号余量。
-const maxFullPathLen = 240
+func SafeName(name, fallback string) string { return namesafe.SafeName(name, fallback) }
 
-// illegalNameChars Windows 非法字符 + \0\t\r\n(JMComic-qt 同款字符类)。
-// 目录分隔符一并删除,保证清洗结果恒为单级名称,不会逃出目标目录。
-var illegalNameChars = regexp.MustCompile("[\\\\/:*?\"<>|\x00\t\r\n]")
-
-// SanitizeName 清洗单级路径名(移植 JMComic-qt ToolUtil.GetCanSaveName):
-// 删非法字符 → 去尾点 → 去首尾空格 → 截断 83 字符 → 再去尾点/首尾空格。
-func SanitizeName(name string) string {
-	s := illegalNameChars.ReplaceAllString(name, "")
-	s = strings.TrimRight(s, ".")
-	s = strings.Trim(s, " ")
-	if r := []rune(s); len(r) > maxNameRunes {
-		s = string(r[:maxNameRunes])
-	}
-	return strings.Trim(strings.TrimRight(s, "."), " ")
+func fitPathName(dir, name string, reserveBytes int) string {
+	return namesafe.FitPathName(dir, name, reserveBytes)
 }
 
-// SafeName 清洗并保证非空:清洗结果为空时回退 fallback(通常为 aid/pid),
-// 仍为空回退 "untitled"。JMComic-qt 无此兜底,空名会直接导致写盘失败。
-func SafeName(name, fallback string) string {
-	if s := SanitizeName(name); s != "" {
-		return s
-	}
-	if s := SanitizeName(fallback); s != "" {
-		return s
-	}
-	return "untitled"
+// ArchiveName 归档基名(不含扩展名):标题为空时退化为 JM<aid>。
+// HTTP 层的重复下载预检与 run() 的实际落盘共用此口径,保证两边算出的文件名一致。
+func ArchiveName(destDir, title, aid string) string {
+	return fitPathName(destDir, SafeName(title, "JM"+aid), len(dlarchive.Ext)+8)
 }
+
+/* ── 任务模型 ── */
 
 // maxDownloadTags 单本下载自动挂到书库的标签数上限(防上游异常数据写脏书库)。
 const maxDownloadTags = 30
@@ -92,29 +81,6 @@ func normalizeJmTags(raw []any) []string {
 		}
 	}
 	return out
-}
-
-// fitPathName 按目标目录收紧名称:保证 dir/name 的全路径字节数不超过
-// maxFullPathLen(Windows MAX_PATH 兜底;CJK 按 UTF-8 字节累计,估算偏保守)。
-func fitPathName(dir, name string, reserveBytes int) string {
-	avail := maxFullPathLen - len(dir) - 1 - reserveBytes
-	if avail < 16 {
-		avail = 16 // 目录本身过长时保底可读性,写盘失败会以「归档失败」显式上报
-	}
-	if len(name) <= avail {
-		return name
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range name {
-		size := utf8.RuneLen(r)
-		if used+size > avail {
-			break
-		}
-		b.WriteRune(r)
-		used += size
-	}
-	return SafeName(b.String(), "untitled")
 }
 
 /* ── 任务模型 ── */
@@ -417,8 +383,8 @@ func pageWorkers() int {
 }
 
 const (
-	pageAttempts    = 3               // 单页网络尝试次数
-	chapterAttempts = 2               // 整章补抓轮次(失败页再抓一轮)
+	pageAttempts    = 3 // 单页网络尝试次数
+	chapterAttempts = 2 // 整章补抓轮次(失败页再抓一轮)
 	retryBackoff    = 800 * time.Millisecond
 	imageTimeout    = 45 * time.Second // 单页整体超时(下载+解码+还原)
 )
@@ -524,7 +490,15 @@ func (m *DownloadManager) run(t *DownloadTask, pids []string) {
 		}
 	}
 	m.mu.Unlock()
-	if totalImages > 0 && doneImages == 0 {
+	if totalImages == 0 {
+		// 每章都「没有可下载的图片」:上游返回了空图片清单(半死节点/受限章节),
+		// 或者整本都不给图。这里绝不能继续打包归档——旧行为会在 totalImages==0 时
+		// 混过下面的判断,打出一个空 zip 并标成功,书库于是多出一本 0 页的漫画,
+		// 打开就是空的。
+		m.finish(t.ID, DownloadFailed, "全部章节都没有可用图片:上游返回的章节图片清单为空")
+		return
+	}
+	if doneImages == 0 {
 		m.finish(t.ID, DownloadFailed, "全部章节下载失败")
 		return
 	}
@@ -548,11 +522,11 @@ func (m *DownloadManager) run(t *DownloadTask, pids []string) {
 	m.mu.Lock()
 	title := t.Title
 	m.mu.Unlock()
-	// zip 名 = 漫画标题(默认命名口径,与 JMComic-qt SaveNameType.Default 一致)
-	zipBase := SafeName(title, "JM"+t.Aid)
-	zipBase = fitPathName(t.DestDir, zipBase, len(".zip")+8)
-	finalPath := uniquePath(t.DestDir, zipBase, ".zip")
-	if err := moveFile(zipLocal, finalPath); err != nil {
+	// zip 名 = 漫画标题(默认命名口径,与 JMComic-qt SaveNameType.Default 一致)。
+	// 同名文件一律覆盖:重复下载同一本只保留一份,书库记录随之刷新页数/大小。
+	zipBase := ArchiveName(t.DestDir, title, t.Aid)
+	finalPath := dlarchive.Zip(t.DestDir, zipBase)
+	if err := dlarchive.Replace(zipLocal, finalPath); err != nil {
 		m.finish(t.ID, DownloadFailed, "归档失败:"+err.Error())
 		return
 	}
@@ -830,7 +804,7 @@ func (m *DownloadManager) downloadPages(ctx context.Context, taskID string, chIn
 			}
 		}()
 	}
-	feed:
+feed:
 	for _, idx := range indices {
 		select {
 		case <-ctx.Done():
@@ -944,48 +918,15 @@ func packZip(ctx context.Context, srcDir, zipPath string) (int64, error) {
 	return stat.Size(), nil
 }
 
-// uniquePath 目标目录内不重名路径:同名追加 " (2)"…" (99)",极端情况退化为时间戳。
+// uniquePath 归档目标路径(同名覆盖,由 internal/dlarchive 统一口径)。
 func uniquePath(dir, base, ext string) string {
-	candidate := filepath.Join(dir, base+ext)
-	if _, err := os.Stat(candidate); os.IsNotExist(err) {
-		return candidate
+	if ext != dlarchive.Ext {
+		return filepath.Join(dir, base+ext)
 	}
-	for i := 2; i <= 99; i++ {
-		candidate = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate
-		}
-	}
-	return filepath.Join(dir, fmt.Sprintf("%s-%d%s", base, time.Now().Unix(), ext))
+	return dlarchive.Zip(dir, base)
 }
 
-// moveFile 优先 rename(同盘瞬时);跨盘失败时退化为拷贝后删除源文件。
+// moveFile 归档落盘(原子替换同名文件,由 internal/dlarchive 统一口径)。
 func moveFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
-		return nil
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(dst)
-		return err
-	}
-	return os.Remove(src)
+	return dlarchive.Replace(src, dst)
 }

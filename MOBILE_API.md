@@ -55,7 +55,7 @@
 | `1002` | token 无效/过期 | **401** | — | 任何 🔒 端点缺头/格式错/会话不存在 |
 | `1003` | 需要验证码 | 200 | `captchaRequired: true` | 登录时上游/mock 要求验证码 |
 | `2001` | JM 服务端返回错误 | 200 | `upstream`（原始信息截断） | 上游业务失败/解密失败/图片解码失败等 |
-| `2002` | 网络不可达/超时 | 200 | `reason` | 网络关键字命中（timeout/Connection/Proxy/SSL/DNS…） |
+| `2002` | 网络不可达/超时 | 200 | `reason` | 网络关键字命中（timeout/Connection/Proxy/SSL/DNS…）；**未配置代理时也走此码，并带 `proxyRequired: true`** |
 | `3001` | 资源不存在 | 200 | — | 漫画/章节不存在、图片 path 非法、mock 收藏对象不存在 |
 | `4000` | 内部错误 | 200 | —（data=null） | 未捕获异常兜底（msg=异常信息截断 300 字符） |
 
@@ -82,7 +82,7 @@ live 异常分类顺序（`live._map_live_error`）：`ApiError` 直通 → `Mis
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
 | `JM_MOCK` | 未设置 | `1` 启用 Mock |
-| `JM_PROXY` | `http://127.0.0.1:10809` | 上游代理；显式空串 = 直连；运行期可经 `PUT /api/settings` 修改 |
+| `JM_PROXY` / `JM_UPSTREAM_PROXY` | `http://127.0.0.1:10809` | 上游代理，**必填，不支持直连**（Go 实现读 `JM_UPSTREAM_PROXY`）；留空/缺省时回退环境变量再回退默认值，仍为空则视为未配置、请求直接失败。运行期可经 `PUT /api/settings` 修改，但**不接受空串**（422） |
 | `JM_DATA_DIR` | `mobile/server/data` | history/settings 持久化目录 |
 | `JM_PORT` | `8964` | 服务端口 |
 | `JM_DOCS` | 开启 | `0`/`false`/`no`/`off` 时关闭 `/api-docs` |
@@ -206,12 +206,16 @@ live 异常分类顺序（`live._map_live_error`）：`ApiError` 直通 → `Mis
 
 - **鉴权**：无。
 - **请求**：无参数。
-- **响应 `data`**：`{ "status": "ok", "mock": bool, "version": "1.0.0", "upstream": "jmcomic-2.6.17" }`
+- **响应 `data`**：`{ "status": "ok", "mock": bool, "version": "1.0.0", "upstream": "jmcomic-2.6.17", "apiDomains": {...} }`
   - `version`：服务版本，恒 `"1.0.0"`（`config.VERSION`）。
   - `upstream`：mock 恒 `"jmcomic-2.6.17"`；live 读 `jmcomic.__version__`（失败回退 `"jmcomic-2.6.17"`）。
+  - `apiDomains`（Go 实现扩展，Python 版无此字段）：上游 API 域名池状态，用于诊断"上游换域"类故障。
+    `{ "active": [...], "source": "dynamic|env|static", "refreshedAt": RFC3339, "stale": bool, "error": "..." }`。
+    上游换域后死域名返回的是 **nginx 404**（不是网络错误），只在业务接口上表现为笼统的
+    「JM 服务端返回错误」；此字段让故障自证：`stale=true` 或 `error` 非空即说明动态更新失败。
 - **错误**：`4000`（兜底，实际难触发）。
 - **mock/live 差异**：仅 `upstream` 取值来源不同；`mock` 字段恒反映当前模式。
-- **上游映射**：无网络调用。
+- **上游映射**：无网络调用（`apiDomains` 也只在内存里读进程级状态）。
 - **⚠️ 备注**：前端用此端点做连通性探测（settings.js 保存代理后回调验证）。
 
 ### 3.2 auth
@@ -538,9 +542,10 @@ live 异常分类顺序（`live._map_live_error`）：`ApiError` 直通 → `Mis
 
 - **鉴权**：Bearer。
 - **请求**：无参数。
-- **响应 `data`**：`{ "proxy": "http://127.0.0.1:10809", "imageQuality": "high", "mock": false }`
-  - 默认值：`proxy` 取 `JM_PROXY`（未设置 → `http://127.0.0.1:10809`）；`imageQuality` 默认 `high`。
+- **响应 `data`**：`{ "proxy": "http://127.0.0.1:10809", "imageQuality": "high", "mock": false, "proxyRequired": true }`
+  - 默认值：`proxy` 取 `JM_PROXY` / `JM_UPSTREAM_PROXY`（未设置 → `http://127.0.0.1:10809`）；`imageQuality` 默认 `high`。
   - **旧版遗留画质值（如 `"original"`）读取时归一化为 `high`**（保证档位恒合法）；`mock` 恒反映当前运行模式。
+  - `proxyRequired` 恒为 `true`：在线源必须经代理，前端据此把代理输入框当必填项。
 - **错误**：`1002`/401。
 - **mock/live 差异**：无（同一存储；`mock` 字段随模式变化）。
 - **上游映射**：无。
@@ -550,9 +555,9 @@ live 异常分类顺序（`live._map_live_error`）：`ApiError` 直通 → `Mis
 
 - **鉴权**：Bearer。
 - **请求体**（`SettingsPutRequest`，字段均可选）：`{ "proxy": "str?", "imageQuality": "high|medium|low"? }`
-  - `imageQuality` 为 Literal 枚举，其他值 → 422；`proxy` 传 **空串 = 清除代理**（直连）。
+  - `imageQuality` 为 Literal 枚举，其他值 → 422；`proxy` 为**必填项**：传空串或非法地址 → `422`（在线源必须经代理，不支持直连，规则见 `docs/CONFIGURATION.md`）。
   - `threadNum` 等旧字段被**静默忽略**（不报错、不落盘，v1.0.3 移除）。
-- **响应 `data`**：同 GET（写入后的完整设置）。
+- **响应 `data`**：同 GET（写入后的完整设置，含 `proxyRequired: true`）。
 - **错误**：`1002`/401；`422`。
 - **mock/live 差异**：live 模式下 `proxy` 变更**即时生效**：`BACKEND.invalidate()` 重建匿名上游客户端；已登录会话客户端在下次请求时惰性重建并搬运 cookies（保持登录态）。mock 模式无上游，无此动作。
 - **上游映射**：无直接调用；间接决定 live 所有上游请求与图片下载的代理，以及 `/api/image` 落盘画质（缓存键已含画质）。
@@ -582,6 +587,7 @@ live 异常分类顺序（`live._map_live_error`）：`ApiError` 直通 → `Mis
 - **mock/live 差异**：mock 当日首次 → `msg="签到成功"`（写入 `STATE.sign_days`），当日重复 → 幂等成功 `msg="今日已签到"`；live 见下。
 - **上游映射（live）**：**先查后签**（保证幂等）：① `GET /daily?user_id={uid}` 取状态；② `todaySigned=true` → 直接返回 `{ok:true, msg:"今日已签到"}`（不调上游签到）；③ 否则取 `dailyId`，`<=0` → `2001`；④ `POST /daily_chk`（表单 `user_id`+`daily_id`，对齐桌面端 SignDailyReq2）→ `msg` 为上游返回信息（解密失败时为空串）。
 - **⚠️ 备注**：签到幂等由"先查状态再决定是否调上游"实现，重复调用不会向上游重复提交。
+- **⚠️ 降级响应**：上游会话（AVS）失效时 `/daily_chk` 不回 `errorMsg`，只给 `{"code":200,"data":[]}`（空数组，不是加密字符串）。注意 `/daily` 是按 `user_id` 参数返回日历、**与登录态无关**，所以「签到日历能显示」不代表「还能签到」。本服务把该降级响应翻译成 `1002`（登录已失效，请重新登录），前端据此清会话并跳登录页；不要把空数组当成功，也不要把 Go 内部报错原样抛给用户。
 
 ---
 

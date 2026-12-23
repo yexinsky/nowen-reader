@@ -8,15 +8,23 @@ import (
 	"image/jpeg"
 	"image/png"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	// Register decoders for common image formats
 	_ "image/gif"
+
+	// 漫画源图大量是 WebP，BMP 也在少数来源里出现。
+	// 之前这两个解码器只在 OPDS PSE 相关包中被顺带注册，缩略图能否解出封面
+	// 隐含依赖别的包的 import 关系；这里显式注册，避免编译单元变化后集体退化。
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 
 	"github.com/nowen-reader/nowen-reader/internal/config"
 )
@@ -37,10 +45,61 @@ func CalcThumbnailDPI(pageWidthPt float64, targetWidthPx int) int {
 	return int(dpi)
 }
 
+// thumbnailJob 是一次封面生成任务的结果信箱。
+// 等待者直接取内存结果，而不是生成完再去读磁盘：
+// 缓存目录不可写时（bind mount 属主不对、只读挂载、磁盘满），旧实现
+// 「生成成功但写盘失败」会让所有等待者拿到 "thumbnail not found after wait"，
+// 表现为书库一片裂图，而点进详情页又能正常浏览。
+type thumbnailJob struct {
+	done  chan struct{}
+	data  []byte
+	mime  string
+	ratio float64
+	err   error
+}
+
 // 缩略图生成去重：同一 comicID 同时只有一个生成任务，其余等待结果
-var thumbnailGen sync.Map // comicID -> chan struct{}
+var thumbnailGen sync.Map // comicID -> *thumbnailJob
+
+// thumbnailWaitTimeout 是等待同 comicID 生成结果的上限。
+// 超时后返回错误而不是无限阻塞，避免一张坏图把 HTTP worker 全占住。
+const thumbnailWaitTimeout = 60 * time.Second
 
 const largePDFCoverScanThreshold = 32 << 20
+
+// 占位封面的重算冷却：文字占位图本不该长期命中缓存，
+// 但如果归档本身确实没有可用画面，每来一次请求就重算一遍会白烧 CPU。
+// 同一本 comic 10 分钟内只尝试重算一次。
+const (
+	textCoverRetryCooldown = 10 * time.Minute
+	textCoverRetryMaxEntry = 4096
+)
+
+var (
+	textCoverRetryMu sync.Mutex
+	textCoverRetryAt = map[string]time.Time{}
+)
+
+// shouldRegenerateTextCover 报告某本漫画的占位封面是否已过冷却期。
+func shouldRegenerateTextCover(comicID string) bool {
+	now := time.Now()
+
+	textCoverRetryMu.Lock()
+	defer textCoverRetryMu.Unlock()
+
+	if last, ok := textCoverRetryAt[comicID]; ok && now.Sub(last) < textCoverRetryCooldown {
+		return false
+	}
+	if len(textCoverRetryAt) >= textCoverRetryMaxEntry {
+		for id, at := range textCoverRetryAt {
+			if now.Sub(at) >= textCoverRetryCooldown {
+				delete(textCoverRetryAt, id)
+			}
+		}
+	}
+	textCoverRetryAt[comicID] = now
+	return true
+}
 
 // GenerateThumbnail generates a WebP thumbnail for a comic.
 // Returns the thumbnail bytes, the original cover aspect ratio (width/height), and writes it to disk cache.
@@ -51,21 +110,33 @@ func GenerateThumbnail(archivePath, comicID string) ([]byte, string, float64, er
 	th := config.GetThumbnailHeight()
 	cacheName := fmt.Sprintf("%s_%dx%d.webp", comicID, tw, th)
 	cachePath := filepath.Join(config.GetThumbnailsDir(), cacheName)
+	// TXT 本来就只有文字封面，重算没有意义，避免每次请求都白跑一遍。
+	placeholderExpected := DetectType(archivePath) == TypeTxt
 	if data, err := os.ReadFile(cachePath); err == nil && len(data) > 0 {
-		if DetectType(archivePath) == TypePdf && isGeneratedPDFTextCover(data) {
+		if !placeholderExpected && isGeneratedTextCover(data) && shouldRegenerateTextCover(comicID) {
 			_ = os.Remove(cachePath)
-			log.Printf("[thumbnail] discarded stale PDF placeholder cache for %s", comicID)
+			log.Printf("[thumbnail] discarded stale placeholder cover cache for %s, regenerating", comicID)
 		} else {
 			return data, ThumbnailMimeType(data), 0, nil
 		}
 	}
 
-	// 去重：如果同一 comicID 正在生成，等待其完成后读缓存
-	ch, loaded := thumbnailGen.LoadOrStore(comicID, make(chan struct{}, 1))
-	done := ch.(chan struct{})
-	if loaded {
-		// 其他 goroutine 正在生成，等待完成
-		<-done
+	// 去重：如果同一 comicID 正在生成，等待其完成后直接取内存结果
+	job := &thumbnailJob{done: make(chan struct{})}
+	if existing, loaded := thumbnailGen.LoadOrStore(comicID, job); loaded {
+		running := existing.(*thumbnailJob)
+		select {
+		case <-running.done:
+		case <-time.After(thumbnailWaitTimeout):
+			return nil, "", 0, fmt.Errorf("thumbnail generation timed out after %s for %s", thumbnailWaitTimeout, comicID)
+		}
+		if running.err != nil {
+			return nil, "", 0, running.err
+		}
+		if len(running.data) > 0 {
+			return running.data, running.mime, running.ratio, nil
+		}
+		// 生成者既没报错也没产出，退回到磁盘缓存再看一眼
 		data, err := os.ReadFile(cachePath)
 		if err != nil {
 			return nil, "", 0, fmt.Errorf("thumbnail not found after wait for %s", comicID)
@@ -73,13 +144,15 @@ func GenerateThumbnail(archivePath, comicID string) ([]byte, string, float64, er
 		return data, ThumbnailMimeType(data), 0, nil
 	}
 
-	// 当前 goroutine 负责生成，完成后通知等待者
+	// 当前 goroutine 负责生成，完成后把结果交给等待者
 	defer func() {
-		close(done)
+		close(job.done)
 		thumbnailGen.Delete(comicID)
 	}()
 
-	return generateThumbnailInternal(archivePath, comicID)
+	data, mime, ratio, err := generateThumbnailInternal(archivePath, comicID)
+	job.data, job.mime, job.ratio, job.err = data, mime, ratio, err
+	return data, mime, ratio, err
 }
 
 func generateThumbnailInternal(archivePath, comicID string) ([]byte, string, float64, error) {
@@ -202,14 +275,7 @@ func generateThumbnailInternal(archivePath, comicID string) ([]byte, string, flo
 		}
 		defer reader.Close()
 
-		images := GetImageEntries(reader)
-		if len(images) == 0 {
-			log.Printf("[thumbnail] no images in folder %s, falling back to text cover", archivePath)
-			data, _, err := generateTextCover(archivePath, comicID, thumbDir, cachePath)
-			return data, "image/png", 0, err
-		}
-
-		buf, err := reader.ExtractEntry(images[0])
+		buf, err := extractFirstImage(reader, "folder", comicID)
 		if err != nil {
 			log.Printf("[thumbnail] extract first page from folder failed for %s: %v, falling back to text cover", comicID, err)
 			data, _, err := generateTextCover(archivePath, comicID, thumbDir, cachePath)
@@ -227,14 +293,7 @@ func generateThumbnailInternal(archivePath, comicID string) ([]byte, string, flo
 		}
 		defer reader.Close()
 
-		images := GetImageEntries(reader)
-		if len(images) == 0 {
-			log.Printf("[thumbnail] no images in archive %s, falling back to text cover", archivePath)
-			data, _, err := generateTextCover(archivePath, comicID, thumbDir, cachePath)
-			return data, "image/png", 0, err
-		}
-
-		buf, err := reader.ExtractEntry(images[0])
+		buf, err := extractFirstImage(reader, "archive", comicID)
 		if err != nil {
 			log.Printf("[thumbnail] extract first page failed for %s: %v, falling back to text cover", comicID, err)
 			data, _, err := generateTextCover(archivePath, comicID, thumbDir, cachePath)
@@ -270,6 +329,93 @@ func generateThumbnailInternal(archivePath, comicID string) ([]byte, string, flo
 	}
 
 	return thumbnail, thumbMime, aspectRatio, nil
+}
+
+// firstImageEntry 返回归档里第一张「真实存在」的图片条目。
+//
+// 封面固定取第一张图——这是产品的既定语义（第 1 页就是封面）。第一页是纯色扉页、
+// 广告窄条还是正常画面，都原样当作封面，不做任何内容挑选。
+//
+// 唯一跳过的情形是「这一条压根不是一张图」：下载中断的漫画（JM/哔咔等在线源被打断、
+// 磁盘写失败）会在 zip 里留下声明大小为 0 的脏条目，解出来是空字节，压缩包里没有任何
+// 图像数据。它不是第一张图，只是第一张图的空壳，跳过它继续找下一条真实图片，
+// 不改变「用第一张图」的语义。
+func firstImageEntry(entries []Entry) (Entry, bool) {
+	for _, entry := range entries {
+		if entry.SizeKnown && entry.Size <= 0 {
+			continue
+		}
+		return entry, true
+	}
+	return Entry{}, false
+}
+
+// extractFirstImage 取出归档里的第一张真实图片。
+func extractFirstImage(reader Reader, kind, comicID string) ([]byte, error) {
+	entries := GetImageEntriesWithSize(reader)
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("no images in %s for %s", kind, comicID)
+	}
+
+	entry, ok := firstImageEntry(entries)
+	if !ok {
+		return nil, fmt.Errorf("every image in %s is empty for %s", kind, comicID)
+	}
+
+	buf, err := reader.ExtractEntry(entry.Name)
+	if err != nil {
+		return nil, fmt.Errorf("extract first image %s from %s failed for %s: %w", entry.Name, kind, comicID, err)
+	}
+	if len(buf) == 0 {
+		return nil, fmt.Errorf("first image %s in %s is empty for %s", entry.Name, kind, comicID)
+	}
+	if _, _, err := image.DecodeConfig(bytes.NewReader(buf)); err != nil {
+		return nil, fmt.Errorf("first image %s in %s is undecodable for %s: %w", entry.Name, kind, comicID, err)
+	}
+	return buf, nil
+}
+
+// coverCropRect 算出「按目标比例居中裁切」时应当保留的源图矩形。
+//
+// 封面是固定尺寸的竖版卡片（默认 400x560），而源图可能是横版、超长竖图或任何
+// 比例。旧实现把整张图硬拉到目标尺寸（cwebp 的 -resize W H 是拉伸，不是裁剪），
+// 横版插画会被压扁、竖版长图会被挤成细条。
+//
+// 这里统一用 cover 语义：先按目标比例从居中位置裁出最大可用区域，再缩放到目标
+// 尺寸，保证不变形、主体居中。
+func coverCropRect(srcW, srcH, dstW, dstH int) (x, y, w, h int) {
+	if srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return 0, 0, srcW, srcH
+	}
+
+	targetRatio := float64(dstW) / float64(dstH)
+	srcRatio := float64(srcW) / float64(srcH)
+
+	if srcRatio > targetRatio {
+		// 源图比目标更宽：保留完整高度，裁掉左右
+		w = int(math.Round(float64(srcH) * targetRatio))
+		if w < 1 {
+			w = 1
+		}
+		if w > srcW {
+			w = srcW
+		}
+		h = srcH
+		x = (srcW - w) / 2
+		return x, 0, w, h
+	}
+
+	// 源图比目标更高（或相等）：保留完整宽度，裁掉上下
+	h = int(math.Round(float64(srcW) / targetRatio))
+	if h < 1 {
+		h = 1
+	}
+	if h > srcH {
+		h = srcH
+	}
+	w = srcW
+	y = (srcH - h) / 2
+	return 0, y, w, h
 }
 
 // resizeToWebP resizes an image and converts it to WebP format.
@@ -314,15 +460,33 @@ func resizeToWebP(imgData []byte, width, height, quality int) ([]byte, string, e
 // resizeWithCwebp uses cwebp to resize and convert to WebP.
 // cwebp 原生支持 JPEG/PNG/WebP 输入，直接流式传入源数据，避免先在 Go 中把超大
 // JPEG 完整解码并转成 PNG 所造成的数百 MB 内存峰值。
+//
+// 注意 cwebp 的 -resize 是「强制缩放到指定宽高」，不做等比裁剪：直接传目标尺寸
+// 会把横版封面压扁。这里先用 -crop 按目标比例居中裁切（-crop 的坐标基于原图，
+// 且先于 -resize 执行），再缩放，得到不变形的 cover 效果。
 func resizeWithCwebp(cwebpPath string, imgData []byte, width, height, quality int) ([]byte, error) {
-	cmd := exec.Command(cwebpPath,
+	args := []string{
 		"-quiet",
 		"-mt",
 		"-low_memory",
+	}
+
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(imgData)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		cx, cy, cw, ch := coverCropRect(cfg.Width, cfg.Height, width, height)
+		if cx != 0 || cy != 0 || cw != cfg.Width || ch != cfg.Height {
+			args = append(args,
+				"-crop", fmt.Sprintf("%d", cx), fmt.Sprintf("%d", cy),
+				fmt.Sprintf("%d", cw), fmt.Sprintf("%d", ch))
+		}
+	}
+
+	args = append(args,
 		"-resize", fmt.Sprintf("%d", width), fmt.Sprintf("%d", height),
 		"-q", fmt.Sprintf("%d", quality),
 		"-o", "-", "--", "-",
 	)
+
+	cmd := exec.Command(cwebpPath, args...)
 	cmd.Stdin = bytes.NewReader(imgData)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -338,10 +502,9 @@ func resizeWithCwebp(cwebpPath string, imgData []byte, width, height, quality in
 
 // resizeWithFfmpeg uses ffmpeg to resize and convert to WebP.
 func resizeWithFfmpeg(ffmpegPath string, imgData []byte, width, height, quality int) ([]byte, error) {
-	// ffmpeg -i pipe:0 -vf "scale=W:H:force_original_aspect_ratio=increase,crop=W:H:(iw-W)/2:0"
-	//        -c:v libwebp -quality Q -f webp pipe:1
-	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d:(iw-%d)/2:0",
-		width, height, width, height, width)
+	// 先等比放大到覆盖目标尺寸，再从正中裁出目标区域（横竖都居中，不是只裁上边）。
+	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d:(iw-%d)/2:(ih-%d)/2",
+		width, height, width, height, width, height)
 	cmd := exec.Command(ffmpegPath, "-y", "-i", "pipe:0",
 		"-vf", filter,
 		"-c:v", "libwebp", "-quality", fmt.Sprintf("%d", quality),
@@ -366,32 +529,27 @@ func resizeGoNative(imgData []byte, width, height, quality int) ([]byte, string,
 		return nil, "", fmt.Errorf("decode image: %w", err)
 	}
 
-	// Simple nearest-neighbor resize (cover fit, crop from top)
+	// Simple nearest-neighbor resize (cover fit, centered crop)
 	srcBounds := img.Bounds()
 	srcW := srcBounds.Dx()
 	srcH := srcBounds.Dy()
 
-	// Calculate scale to cover target dimensions
-	scaleX := float64(width) / float64(srcW)
-	scaleY := float64(height) / float64(srcH)
-	scale := scaleX
-	if scaleY > scaleX {
-		scale = scaleY
+	// 先按目标比例居中裁出可用区域，再缩放到目标尺寸
+	cropX, cropY, cropW, cropH := coverCropRect(srcW, srcH, width, height)
+	if cropW <= 0 || cropH <= 0 {
+		cropX, cropY, cropW, cropH = 0, 0, srcW, srcH
 	}
-
-	scaledW := int(float64(srcW) * scale)
 
 	// Create resized image with simple bilinear-ish sampling
 	dst := image.NewRGBA(image.Rect(0, 0, width, height))
 
-	// Offset for "top" position (crop from top center)
-	offsetX := (scaledW - width) / 2
-	offsetY := 0 // top position
+	scaleX := float64(width) / float64(cropW)
+	scaleY := float64(height) / float64(cropH)
 
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
-			srcX := int(float64(x+offsetX) / scale)
-			srcY := int(float64(y+offsetY) / scale)
+			srcX := cropX + int(float64(x)/scaleX)
+			srcY := cropY + int(float64(y)/scaleY)
 			if srcX >= srcW {
 				srcX = srcW - 1
 			}

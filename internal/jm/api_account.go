@@ -10,9 +10,10 @@ package jm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"regexp"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -436,14 +437,17 @@ func signMsgHasResult(decoded map[string]any) bool {
 // 注意幂等由调用方"先查后签"实现(见 handler #30)。
 //
 // 上游对无效登录态(如 AVS 过期)的签到请求静默返回 {"code":200,"data":[]}:
-// 既无消息也不落账,故无明确结果时复查签到状态,未生效按 1002 上报登录态失效,
-// 避免前端误报「签到成功」。
+// 既无消息也不落账(与登录无关的 /daily 仍会给正常数据),故无明确结果时复查
+// 签到状态,未生效按 1002 上报登录态失效,避免前端误报「签到成功」或抛内部报错。
 func SignDo(ctx context.Context, cl *Client, uid string, dailyID int) (map[string]any, error) {
 	form := url.Values{}
 	form.Set("user_id", uid)
 	form.Set("daily_id", strconv.Itoa(dailyID))
 	data, err := cl.reqAPI(ctx, "POST", "/daily_chk", form)
 	if err != nil {
+		if errors.Is(err, errDataNotEncrypted) {
+			return nil, errUnauthorized()
+		}
 		return nil, err
 	}
 	decoded, _ := decodeMap(data)

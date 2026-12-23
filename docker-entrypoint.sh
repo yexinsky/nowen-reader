@@ -197,6 +197,13 @@ echo "[init] Ensuring directory permissions..."
 fix_permissions /data
 fix_permissions "${DATA_DIR}"
 
+# 缩略图缓存与页面缓存是 DATA_DIR 下的独立子目录，镜像层里由 root 创建，
+# bind mount 会把它整体遮蔽成 root:root。fix_permissions 只对「当前目录本身」
+# 做 chown 判定，父目录可写就直接返回，所以必须单独修这两个子目录，
+# 否则缩略图缓存永远写不进去（表现为封面裂图、每次都要重新解压生成）。
+fix_permissions "${DATA_DIR}/thumbnails"
+fix_permissions "${DATA_DIR}/pages"
+
 # 修复漫画目录权限
 fix_permissions "${COMICS_DIR}"
 

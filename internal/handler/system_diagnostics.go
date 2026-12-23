@@ -271,6 +271,56 @@ func checkDataDir() []DiagnosticItem {
 		}
 	}
 
+	// 缩略图/页面缓存是 DATA_DIR 下的独立子目录，bind mount 后可能保持镜像层的
+	// root:root 属主。只检查父目录会给出「可读可写」的假阳性，这里逐个实测写入。
+	items = append(items, checkWritableSubdirs(dataDir)...)
+
+	return items
+}
+
+// checkWritableSubdirs 实测 DATA_DIR 下各缓存子目录是否可写。
+func checkWritableSubdirs(dataDir string) []DiagnosticItem {
+	var items []DiagnosticItem
+
+	subdirs := []struct {
+		id   string
+		name string
+		path string
+	}{
+		{"thumbnails-dir", "缩略图缓存目录", config.GetThumbnailsDir()},
+		{"pages-cache-dir", "漫画页面缓存目录", config.GetPagesCacheDir()},
+	}
+
+	for _, sub := range subdirs {
+		if sub.path == "" {
+			continue
+		}
+		item := DiagnosticItem{ID: sub.id, Name: sub.name}
+		if err := os.MkdirAll(sub.path, 0755); err != nil {
+			item.Status = "error"
+			item.Message = "无法创建目录"
+			item.Detail = fmt.Sprintf("%s: %v", sub.path, err)
+			item.Hint = "请检查 DATA_DIR 下子目录的写入权限（PUID/PGID）"
+			items = append(items, item)
+			continue
+		}
+
+		testFile := filepath.Join(sub.path, ".nowen-write-test")
+		if err := os.WriteFile(testFile, []byte("test"), 0644); err != nil {
+			item.Status = "error"
+			item.Message = "目录不可写，封面/页面缓存无法落盘"
+			item.Detail = fmt.Sprintf("%s: %v", sub.path, err)
+			item.Hint = "容器以非 root 用户运行，该子目录可能是 root:root；重启容器会自动修复（entrypoint fix_permissions），或手动 chown 到 PUID:PGID"
+			items = append(items, item)
+			continue
+		}
+		_ = os.Remove(testFile)
+		item.Status = "ok"
+		item.Message = "可读可写"
+		item.Detail = sub.path
+		items = append(items, item)
+	}
+
 	return items
 }
 

@@ -95,12 +95,17 @@ func registerJMRoutes(api *gin.RouterGroup) {
 
 func registerJMAuthRoutes(g *gin.RouterGroup) {
 	// #1 GET /api/health — 健康检查/模式探测(零上游调用)
+	//
+	// apiDomains 暴露域名池状态:上游换域后死域名返回的是 nginx 404,过去这类故障
+	// 只在业务接口上表现为笼统的「JM 服务端返回错误」,排查要靠重启猜。
+	// 这里按零上游调用的口径给出当前池、来源(dynamic/env/static)与最近一次刷新结果。
 	g.GET("/health", func(c *gin.Context) {
 		jmOK(c, gin.H{
-			"status":   "ok",
-			"mock":     false,
-			"version":  jmServiceVersion,
-			"upstream": "jmcomic-2.6.17",
+			"status":     "ok",
+			"mock":       false,
+			"version":    jmServiceVersion,
+			"upstream":   "jmcomic-2.6.17",
+			"apiDomains": jm.APIDomainsStatus(),
 		})
 	})
 
@@ -178,15 +183,19 @@ func registerJMAuthRoutes(g *gin.RouterGroup) {
 		st := jmService().Settings()
 		jmOK(c, gin.H{
 			"proxy": st.Proxy, "imageQuality": st.ImageQuality,
-			"downloadDir": st.DownloadDir, "downloadTags": st.DownloadTags, "mock": false,
+			"downloadDir": st.DownloadDir, "downloadTags": st.DownloadTags,
+			"startFromFirstPage": st.StartFromFirstPage, "mock": false,
+			// proxyRequired:在线源必须经代理,前端据此把代理输入框当必填项。
+			"proxyRequired": true,
 		})
 	})
 	g.PUT("/settings", func(c *gin.Context) {
 		var body struct {
-			Proxy        *string `json:"proxy"`
-			ImageQuality *string `json:"imageQuality"`
-			DownloadDir  *string `json:"downloadDir"`
-			DownloadTags *bool   `json:"downloadTags"`
+			Proxy              *string `json:"proxy"`
+			ImageQuality       *string `json:"imageQuality"`
+			DownloadDir        *string `json:"downloadDir"`
+			DownloadTags       *bool   `json:"downloadTags"`
+			StartFromFirstPage *bool   `json:"startFromFirstPage"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"detail": err.Error()})
@@ -195,7 +204,14 @@ func registerJMAuthRoutes(g *gin.RouterGroup) {
 		svc := jmService()
 		st := svc.Settings()
 		if body.Proxy != nil {
-			st.Proxy = *body.Proxy // 空串 = 清除代理(直连)
+			// 在线源不允许直连(见 internal/proxyguard):空串不再等于「清除代理」,
+			// 直接拒绝 —— 否则用户以为关掉了代理,实际是把服务器 IP 暴露给源站。
+			proxy, detail := validateProxyInput(*body.Proxy)
+			if detail != "" {
+				c.JSON(http.StatusUnprocessableEntity, gin.H{"detail": detail})
+				return
+			}
+			st.Proxy = proxy
 		}
 		if body.ImageQuality != nil {
 			switch *body.ImageQuality {
@@ -212,6 +228,9 @@ func registerJMAuthRoutes(g *gin.RouterGroup) {
 		if body.DownloadTags != nil {
 			st.DownloadTags = *body.DownloadTags
 		}
+		if body.StartFromFirstPage != nil {
+			st.StartFromFirstPage = *body.StartFromFirstPage
+		}
 		if err := svc.SaveSettings(st); err != nil {
 			jmFailErr(c, err, "保存设置失败")
 			return
@@ -219,7 +238,8 @@ func registerJMAuthRoutes(g *gin.RouterGroup) {
 		st = svc.Settings()
 		jmOK(c, gin.H{
 			"proxy": st.Proxy, "imageQuality": st.ImageQuality,
-			"downloadDir": st.DownloadDir, "downloadTags": st.DownloadTags, "mock": false,
+			"downloadDir": st.DownloadDir, "downloadTags": st.DownloadTags,
+			"startFromFirstPage": st.StartFromFirstPage, "mock": false,
 		})
 	})
 
