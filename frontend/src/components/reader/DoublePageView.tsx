@@ -49,6 +49,7 @@ export default function DoublePageView({
   const [loadedRight, setLoadedRight] = useState(false);
   const [errorLeft, setErrorLeft] = useState(false);
   const [errorRight, setErrorRight] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [isMobile, setIsMobile] = useState(false);
   const [showMobileHint, setShowMobileHint] = useState(false);
 
@@ -255,9 +256,10 @@ export default function DoublePageView({
     side: "left" | "right" = "left"
   ) => {
     if (!pageUrl) {
-      // 判断是否为最后一组 spread 的右页（总页数为奇数时）
+      // 判断是否为最后一组 spread 的尾页空槽（LTR 在右，RTL 在左）
       const isLastSpread = spreadIndex >= pages.length - 1 || (coverAlone && spreadIndex >= pages.length - 2);
-      const showEndHint = isLastSpread && side === "right" && !isCoverSpread;
+      const endSide = direction === "rtl" ? "left" : "right";
+      const showEndHint = isLastSpread && side === endSide && !isCoverSpread;
       return (
         <div className="flex-1 flex items-center justify-center">
           {showEndHint && (
@@ -294,7 +296,7 @@ export default function DoublePageView({
               <span className="text-2xl">⚠️</span>
               <p className={`text-xs ${readerTheme === "day" ? "text-gray-400" : "text-white/40"}`}>加载失败，请检查网络</p>
               <button
-                onClick={(e) => { e.stopPropagation(); setError(false); setLoaded(false); }}
+                onClick={(e) => { e.stopPropagation(); setError(false); setLoaded(false); setRetryNonce((n) => n + 1); }}
                 className="min-h-[44px] rounded-lg bg-accent/20 px-4 py-2 text-xs font-medium text-accent hover:bg-accent/30 active:bg-accent/40 transition-colors"
               >重试</button>
             </div>
@@ -304,8 +306,12 @@ export default function DoublePageView({
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
             ref={imgRef}
-            key={`${keyPrefix}-${pageIndex}`}
-            src={pageUrl}
+            key={`${keyPrefix}-${pageIndex}-${retryNonce}`}
+            src={
+              retryNonce > 0 && pageUrl
+                ? `${pageUrl}${pageUrl.includes("?") ? "&" : "?"}_r=${retryNonce}`
+                : pageUrl
+            }
             alt={`Page ${pageIndex + 1}`}
             className={`${getImageClass(loaded)}`}
             style={imageFilter ? { filter: imageFilter } : undefined}

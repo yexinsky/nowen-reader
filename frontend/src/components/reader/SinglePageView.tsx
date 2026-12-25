@@ -329,9 +329,7 @@ export default function SinglePageView({
     // 记录本次点击时间
     lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
 
-    // 缩放模式下不处理点击翻页
-    if (scale > 1.1) return;
-
+    // 缩放模式下点击中央仍允许切换工具栏，仅屏蔽左右翻页
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const width = rect.width;
@@ -344,6 +342,7 @@ export default function SinglePageView({
         onTapCenter();
         return;
       }
+      if (scale > 1.1) return;
 
       const isLeftTap = ratio <= 0.3;
       const isRightTap = ratio >= 0.7;
@@ -440,8 +439,12 @@ export default function SinglePageView({
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
             ref={imgRef}
-            key={currentPage}
-            src={pages[currentPage]}
+            key={`${currentPage}-${retryCount}`}
+            src={
+              retryCount > 0 && pages[currentPage]
+                ? `${pages[currentPage]}${pages[currentPage].includes("?") ? "&" : "?"}_r=${retryCount}`
+                : pages[currentPage]
+            }
             alt={`Page ${currentPage + 1}`}
             className={`${getImageClass()} transition-opacity duration-200 ${
               imageLoaded ? "opacity-100" : "opacity-0"

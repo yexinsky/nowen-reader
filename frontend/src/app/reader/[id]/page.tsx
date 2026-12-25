@@ -204,14 +204,19 @@ export default function ReaderPage() {
       setIsFavorite(comicDetail.isFavorite);
       setRating(comicDetail.rating || 0);
 
-      // 加载分组跨卷导航信息
+      // 加载分组跨卷导航信息（切本时先清空旧系列态并防止过期响应覆盖）
+      let cancelled = false;
+      setSeriesGroupId(null);
+      setSeriesName("");
+      setSeriesVolumes([]);
       fetchGroupedComicMap().then((gmap) => {
+        if (cancelled) return;
         const groupIds = gmap[comicId];
         if (groupIds && groupIds.length > 0) {
-          // 取第一个分组
           const gid = groupIds[0];
           setSeriesGroupId(gid);
           fetchGroupDetail(gid).then((detail) => {
+            if (cancelled) return;
             if (detail && detail.comics.length > 1) {
               setSeriesName(detail.name);
               setSeriesVolumes(detail.comics.map((c, idx) => ({
@@ -228,6 +233,7 @@ export default function ReaderPage() {
         }
       }).catch(() => {});
       setActivityReadyComicID(comicId);
+      return () => { cancelled = true; };
     }
   }, [comicDetail, comicId, useRealData, pages.length, readerOpts.progressTracking]);
 
@@ -258,31 +264,111 @@ export default function ReaderPage() {
   const currentVolumeIdx = seriesVolumes.findIndex(v => v.comicId === comicId);
   const prevVolume = currentVolumeIdx > 0 ? seriesVolumes[currentVolumeIdx - 1] : null;
   const nextVolume = currentVolumeIdx >= 0 && currentVolumeIdx < seriesVolumes.length - 1 ? seriesVolumes[currentVolumeIdx + 1] : null;
-  // 无感跨卷跳转
+  // 无感跨卷跳转（防连点重复触发）
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+    };
+  }, []);
   const handleBoundaryReached = useCallback((dir: "next" | "prev") => {
+    if (navTimerRef.current) return;
     if (dir === "next" && nextVolume) {
-      // 显示过渡提示
       setVolumeTransitionHint(`${t.series.nextVolume}: ${nextVolume.title}`);
       if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = setTimeout(() => setVolumeTransitionHint(null), 2000);
-      // 延迟 300ms 跳转，使用 replace 避免历史栈堆积
       finishSessionRef.current?.();
-      setTimeout(() => router.replace(`/reader/${nextVolume.comicId}`), 300);
+      navTimerRef.current = setTimeout(() => {
+        navTimerRef.current = null;
+        router.replace(`/reader/${nextVolume.comicId}`);
+      }, 300);
     } else if (dir === "prev" && prevVolume) {
       setVolumeTransitionHint(`${t.series.prevVolume}: ${prevVolume.title}`);
       if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
       transitionTimerRef.current = setTimeout(() => setVolumeTransitionHint(null), 2000);
       finishSessionRef.current?.();
-      setTimeout(() => router.replace(`/reader/${prevVolume.comicId}`), 300);
+      navTimerRef.current = setTimeout(() => {
+        navTimerRef.current = null;
+        router.replace(`/reader/${prevVolume.comicId}`);
+      }, 300);
     }
   }, [nextVolume, prevVolume, router, t.series.nextVolume, t.series.prevVolume]);
 
   // Keyboard navigation
-  // Keyboard navigation
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      // Don't handle if panels are open
-      if (showInfoPanel || showOptionsPanel || showThumbnails) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      // Escape 优先关闭最上层面板，再退出沉浸/全屏，最后返回（条漫模式同样生效）
+      if (e.key === "Escape") {
+        if (showInfoPanel) {
+          setShowInfoPanel(false);
+        } else if (showOptionsPanel) {
+          setShowOptionsPanel(false);
+        } else if (showThumbnails) {
+          setShowThumbnails(false);
+        } else if (showBookmarkPanel) {
+          setShowBookmarkPanel(false);
+        } else if (showChapterDrawer) {
+          setShowChapterDrawer(false);
+        } else if (showOverlay) {
+          setShowOverlay(false);
+        } else if (showShortcutsHelp) {
+          setShowShortcutsHelp(false);
+        } else if (showGestureGuide) {
+          setShowGestureGuide(false);
+        } else if (immersiveMode) {
+          setImmersiveMode(false);
+        } else if (isFullscreen) {
+          document.exitFullscreen?.();
+        } else {
+          finishSessionRef.current?.();
+          if (seriesGroupId) {
+            router.replace(`/group/${seriesGroupId}`);
+          } else if (typeof window !== "undefined" && window.history.length > 1) {
+            router.back();
+          } else {
+            router.push("/books");
+          }
+        }
+        return;
+      }
+
+      // 任意弹窗/抽屉打开时不响应翻页及功能快捷键
+      if (
+        showInfoPanel ||
+        showOptionsPanel ||
+        showThumbnails ||
+        showBookmarkPanel ||
+        showChapterDrawer ||
+        showOverlay ||
+        showShortcutsHelp
+      ) {
+        return;
+      }
+
+      if (e.key === "f") {
+        toggleFullscreen();
+        return;
+      } else if (e.key === "i") {
+        setImmersiveMode((v) => !v);
+        return;
+      } else if (e.key === "t") {
+        setShowThumbnails((v) => !v);
+        return;
+      } else if (e.key === "?") {
+        setShowShortcutsHelp((v) => !v);
+        return;
+      }
 
       if (mode === "webtoon" && !immersiveMode) return;
 
@@ -314,36 +400,9 @@ export default function ReaderPage() {
         } else {
           setCurrentPage((p) => { const n = Math.max(0, p - step); currentPageRef.current = n; return n; });
         }
-      } else if (e.key === "Escape") {
-        if (showInfoPanel) {
-          setShowInfoPanel(false);
-        } else if (showThumbnails) {
-          setShowThumbnails(false);
-        } else if (showShortcutsHelp) {
-          setShowShortcutsHelp(false);
-        } else if (immersiveMode) {
-          setImmersiveMode(false);
-        } else if (isFullscreen) {
-          document.exitFullscreen?.();
-        } else {
-          finishSessionRef.current?.();
-          if (seriesGroupId) {
-            router.replace(`/group/${seriesGroupId}`);
-          } else {
-            router.back();
-          }
-        }
-      } else if (e.key === "f") {
-        toggleFullscreen();
-      } else if (e.key === "i") {
-        setImmersiveMode((v) => !v);
-      } else if (e.key === "t") {
-        setShowThumbnails((v) => !v);
-      } else if (e.key === "?") {
-        setShowShortcutsHelp((v) => !v);
       }
     },
-    [direction, mode, effectiveMode, pages.length, isFullscreen, router, showInfoPanel, showOptionsPanel, currentPage, handleBoundaryReached, seriesGroupId, immersiveMode, showThumbnails, showShortcutsHelp]
+    [direction, mode, effectiveMode, pages.length, isFullscreen, router, showInfoPanel, showOptionsPanel, showThumbnails, showBookmarkPanel, showChapterDrawer, showOverlay, showShortcutsHelp, showGestureGuide, currentPage, handleBoundaryReached, seriesGroupId, immersiveMode]
   );
 
   useEffect(() => {
@@ -357,7 +416,18 @@ export default function ReaderPage() {
   useEffect(() => {
     if (mode === "webtoon") return;
     const handleWheel = (e: WheelEvent) => {
-      if (showInfoPanel || showOptionsPanel || toolbarInteracting) return;
+      if (
+        showInfoPanel ||
+        showOptionsPanel ||
+        showThumbnails ||
+        showBookmarkPanel ||
+        showChapterDrawer ||
+        showOverlay ||
+        showShortcutsHelp ||
+        toolbarInteracting
+      ) {
+        return;
+      }
       if (wheelThrottleRef.current) return;
       const delta = e.deltaY;
       if (Math.abs(delta) < 30) return;
@@ -380,7 +450,7 @@ export default function ReaderPage() {
     };
     window.addEventListener("wheel", handleWheel, { passive: true });
     return () => window.removeEventListener("wheel", handleWheel);
-  }, [mode, effectiveMode, currentPage, pages.length, showInfoPanel, showOptionsPanel, toolbarInteracting, handleBoundaryReached]);
+  }, [mode, effectiveMode, currentPage, pages.length, showInfoPanel, showOptionsPanel, showThumbnails, showBookmarkPanel, showChapterDrawer, showOverlay, showShortcutsHelp, toolbarInteracting, handleBoundaryReached]);
 
   // Fullscreen — fullscreenchange is the single source of truth for isFullscreen.
   const toggleFullscreen = useCallback(async () => {
@@ -622,7 +692,13 @@ export default function ReaderPage() {
               {t.reader.retry || "重试"}
             </button>
             <button
-              onClick={() => router.push("/")}
+              onClick={() => {
+                if (typeof window !== "undefined" && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push("/books");
+                }
+              }}
               className="rounded-xl bg-white/[0.06] border border-white/[0.08] px-5 py-2.5 text-sm text-white/70 hover:text-white hover:bg-white/[0.10] transition-all duration-150 motion-button active:scale-[0.96]"
             >
               {t.reader.backToShelf}
@@ -642,7 +718,13 @@ export default function ReaderPage() {
           <div className="text-4xl mb-4">📖</div>
           <p className="text-lg font-medium">{ t.reader.comicNotFound}</p>
           <button
-            onClick={() => router.push("/")}
+            onClick={() => {
+              if (typeof window !== "undefined" && window.history.length > 1) {
+                router.back();
+              } else {
+                router.push("/books");
+              }
+            }}
             className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-all duration-150 motion-button active:scale-[0.96]"
           >
             {t.reader.backToShelf}
@@ -802,13 +884,15 @@ export default function ReaderPage() {
         isFullscreen={isFullscreen}
         readerTheme={readerTheme}
         onBack={async () => {
-          // 智能返回：优先回到合集详情页，否则回首页
+          // 智能返回：优先回到合集详情页；否则按浏览历史返回（如回到书库上次停留处），无历史时兜底回书库
           // 使用 replace 避免 reader → group → back → reader 的历史栈循环
           await finishSessionRef.current?.();
           if (seriesGroupId) {
             router.replace(`/group/${seriesGroupId}`);
+          } else if (typeof window !== "undefined" && window.history.length > 1) {
+            router.back();
           } else {
-            router.push('/');
+            router.push("/books");
           }
         }}
         onPageChange={handlePageChange}

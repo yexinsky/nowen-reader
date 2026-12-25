@@ -20,7 +20,7 @@ import {
   List,
   MoreHorizontal,
 } from "lucide-react";
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { ComicReadingMode, ReadingDirection } from "@/types/reader";
 import { useTranslation } from "@/lib/i18n";
 
@@ -108,6 +108,14 @@ export default function ReaderToolbar({
   const t = useTranslation();
   const [showPageInput, setShowPageInput] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  useEffect(() => {
+    if (!visible && showMoreMenu) {
+      setShowMoreMenu(false);
+    }
+  }, [visible, showMoreMenu]);
+  useEffect(() => {
+    onInteracting?.(showMoreMenu);
+  }, [showMoreMenu, onInteracting]);
   const [pageInputValue, setPageInputValue] = useState("");
   // 进度条拖动状态：拖动中只更新预览值，松手后才真正跳转
   const [isDragging, setIsDragging] = useState(false);
@@ -312,6 +320,7 @@ export default function ReaderToolbar({
                       onClick={() => { if (canUseRealisticFlip) { onToggleRealisticFlip(); setShowMoreMenu(false); } }}
                       disabled={!canUseRealisticFlip && !realisticFlipEnabled}
                       title={realisticFlipDisabledReason || undefined}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-sm reader-text-secondary hover:bg-white/[0.06] hover:text-white transition-colors disabled:opacity-40"
                     >
                       <span className="font-mono text-xs">~</span>
                       <span>{realisticFlipEnabled ? (t.readerToolbar?.exitRealisticFlip || "关闭真实翻页") : (t.readerToolbar?.realisticFlip || "真实翻页（实验）")}</span>

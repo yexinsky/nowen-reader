@@ -617,7 +617,7 @@ export default function ScraperPage() {
               <div data-guide="select-bar" className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => (selectedIds.size === libraryItems.length && libraryItems.length > 0 ? deselectAll() : selectAllVisible())}
+                    onClick={() => (selectedIds.size > 0 ? deselectAll() : selectAllVisible())}
                     className="flex items-center gap-1 rounded-lg bg-card-hover px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:text-foreground"
                   >
                     <CheckSquare className="h-3 w-3" />
@@ -660,7 +660,10 @@ export default function ScraperPage() {
                       {scraperT.collectionAddSelected || "加入合集"}
                     </button>
                     <button
-                      onClick={clearSelectedMetadata}
+                      onClick={() => {
+                        if (!window.confirm(`确定要清除已选 ${selectedIds.size} 项的元数据吗？此操作不可撤销。`)) return;
+                        clearSelectedMetadata();
+                      }}
                       className="flex items-center gap-1 rounded-lg bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20 transition-colors"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -1838,6 +1841,37 @@ export default function ScraperPage() {
           )}
         </div>
       </div>
+
+      {/* ── 移动端系列详情浮层 ── */}
+      {focusedGroup && (
+        <div className="fixed inset-0 z-50 md:hidden bg-background">
+          <GroupDetailPanel
+            key={`mobile-group-${focusedGroup.id}`}
+            group={focusedGroup}
+            onClose={() => setScraperGroupFocusedId(null)}
+          />
+        </div>
+      )}
+
+      {/* ── 移动端合集管理浮层 ── */}
+      {collectionPanelOpen && (
+        <div className="fixed inset-0 z-50 md:hidden bg-background">
+          <CollectionPanel
+            scraperT={scraperT}
+            groups={collectionGroups}
+            groupsLoading={collectionGroupsLoading}
+            detail={collectionDetail}
+            detailLoading={collectionDetailLoading}
+            autoSuggestions={collectionAutoSuggestions}
+            autoLoading={collectionAutoLoading}
+            createDialogOpen={collectionCreateDialog}
+            editingId={collectionEditingId}
+            editingName={collectionEditingName}
+            selectedIds={selectedIds}
+            onClose={closeCollectionPanel}
+          />
+        </div>
+      )}
 
       {/* ── 移动端批量编辑浮层 ── */}
       {batchEditMode && (

@@ -125,7 +125,7 @@ function FavoritesContent() {
               <button
                 type="button"
                 disabled={page <= 1}
-                onClick={() => void load(sort, page - 1)}
+                onClick={() => { void load(sort, page - 1); window.scrollTo(0, 0); }}
                 className="rounded-lg border border-border px-4 py-2 text-sm text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
               >
                 上一页
@@ -134,7 +134,7 @@ function FavoritesContent() {
               <button
                 type="button"
                 disabled={!hasNext}
-                onClick={() => void load(sort, page + 1)}
+                onClick={() => { void load(sort, page + 1); window.scrollTo(0, 0); }}
                 className="rounded-lg border border-border px-4 py-2 text-sm text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
               >
                 下一页

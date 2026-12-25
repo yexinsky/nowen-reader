@@ -108,21 +108,26 @@ export default function HistoryPage() {
   const t = useTranslation();
   const [comics, setComics] = useState<ApiComic[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
   const [activeSort, setActiveSort] = useState<SortKey>("recent");
 
   const fetchHistory = useCallback(async () => {
+    setLoadError(null);
     try {
       const res = await fetch(
         apiPath("/api/comics?sortBy=lastReadAt&sortOrder=desc&pageSize=200&page=1"),
         { credentials: "include" }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        setLoadError(`加载阅读历史失败 (${res.status})`);
+        return;
+      }
       const data = await res.json();
       const all: ApiComic[] = data.comics || [];
       setComics(all.filter((c) => !!c.lastReadAt));
     } catch {
-      // silent
+      setLoadError("网络异常，阅读历史加载失败");
     } finally {
       setLoading(false);
     }
@@ -246,6 +251,27 @@ export default function HistoryPage() {
           </div>
 
           {/* Grouped Content */}
+          {loadError ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-red-500/30 bg-red-500/5 py-12 text-center">
+              <p className="text-sm text-red-400">{loadError}</p>
+              <button
+                onClick={fetchHistory}
+                className="mt-3 rounded-lg bg-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+              >
+                重试
+              </button>
+            </div>
+          ) : grouped.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
+              <p className="text-sm text-muted">当前筛选条件下暂无记录</p>
+              <button
+                onClick={() => setActiveFilter("all")}
+                className="mt-3 rounded-lg border border-border px-3 py-1.5 text-xs text-muted hover:text-foreground"
+              >
+                查看全部
+              </button>
+            </div>
+          ) : (
           <div className="space-y-6">
             {grouped.map((group) => (
               <div key={group.key}>
@@ -264,6 +290,7 @@ export default function HistoryPage() {
               </div>
             ))}
           </div>
+          )}
         </>
       )}
       </PageContent>

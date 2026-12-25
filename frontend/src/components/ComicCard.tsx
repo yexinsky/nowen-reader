@@ -152,7 +152,9 @@ const ComicCard = memo(function ComicCard({
 
   // Detect landscape cover: aspect ratio > 1.3 means wide cover
   const isLandscape = (comic.coverAspectRatio ?? 0) > 1.3;
-  const coverAspectClass = `aspect-[${posterAspect || "5/7"}]`;
+  // Static Tailwind mappings so JIT always includes the classes
+  const coverAspectClass = posterAspect === "3/4" ? "aspect-[3/4]" : posterAspect === "2/3" ? "aspect-[2/3]" : "aspect-[5/7]";
+  const titleClampClass = titleMaxLines === 1 ? "truncate" : titleMaxLines === 3 ? "line-clamp-3" : "line-clamp-2";
   const coverObjectFit = "object-cover"; // Use cover to fill container properly
 
   const handleClick = (e: React.MouseEvent) => {
@@ -191,6 +193,9 @@ const ComicCard = memo(function ComicCard({
           e.preventDefault();
           onDragEnd?.();
         }}
+        onDragEnd={() => {
+          onDragEnd?.();
+        }}
       >
         {batchMode ? (
           <div
@@ -218,7 +223,7 @@ const ComicCard = memo(function ComicCard({
 
             {/* Thumbnail */}
             <div className="relative h-20 w-14 sm:h-16 sm:w-12 flex-shrink-0 overflow-hidden rounded-lg">
-              <Image src={comic.coverUrl} alt={comic.title} fill unoptimized={isReal} className="object-cover" sizes="56px" />
+              <NSFWCoverGuard src={comic.coverUrl} alt={comic.title} isNSFW={isNSFW(comic)} blurEnabled={privacyEnabled && blurNSFW} fill unoptimized={isReal} className="object-cover" sizes="56px" />
             </div>
 
             {/* Info */}
@@ -362,6 +367,9 @@ const ComicCard = memo(function ComicCard({
         e.preventDefault();
         onDragEnd?.();
       }}
+      onDragEnd={() => {
+        onDragEnd?.();
+      }}
     >
       {batchMode ? (
         <div onClick={handleClick} className="cursor-pointer">
@@ -397,7 +405,7 @@ const ComicCard = memo(function ComicCard({
               )}
             </div>
             <div className="p-3">
-              <h3 className={`mb-2 text-sm font-medium text-foreground/90 ${titleMaxLines === 1 ? "truncate" : `line-clamp-${titleMaxLines}`}`}>{comic.title}</h3>
+              <h3 className={`mb-2 text-sm font-medium text-foreground/90 ${titleClampClass}`}>{comic.title}</h3>
 <div className="flex flex-wrap items-center gap-1.5">
                 {(comic.tags || []).slice(0, 3).map((tag) => (
                   <TagChip key={tag} tag={tag} tagObj={tagMap.get(tag)} />
@@ -496,7 +504,7 @@ const ComicCard = memo(function ComicCard({
                   {comic.title}
                 </Link>
               ) : (
-                <h3 className={`mb-2 text-sm font-medium text-foreground/90 text-balance ${titleMaxLines === 1 ? "truncate" : `line-clamp-${titleMaxLines}`}`}>{comic.title}</h3>
+                <h3 className={`mb-2 text-sm font-medium text-foreground/90 text-balance ${titleClampClass}`}>{comic.title}</h3>
               )}
               <div className="flex flex-wrap items-center gap-1.5">
                 {(comic.tags || []).slice(0, 3).map((tag) => (

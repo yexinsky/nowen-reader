@@ -2,6 +2,7 @@
 
 import { apiPath } from "@/lib/base-path";
 import { useState, useMemo, useRef, useCallback, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import ComicCard from "@/components/ComicCard";
@@ -82,6 +83,10 @@ function apiToComic(api: ApiComic): Comic {
     categories: api.categories || [],
     filename: api.filename,
     author: api.author || undefined,
+    type: api.type,
+    externalRating: api.externalRating,
+    externalRatingMax: api.externalRatingMax,
+    externalRatingSource: api.externalRatingSource,
   };
 }
 
@@ -188,6 +193,7 @@ export default function BooksPage() {
     setSelectedLibraryIds(ids);
     localStorage.setItem("home:selectedLibraryIds", JSON.stringify(ids));
     setCurrentPage(1);
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
   }, []);
 
   const handleToggleLibraryVisible = useCallback((id: string) => {
@@ -224,12 +230,16 @@ export default function BooksPage() {
   });
   const [sortBy, setSortBy] = useState<string>(() => {
     if (typeof window !== "undefined") {
+      const fromUrl = new URLSearchParams(window.location.search).get("sortBy");
+      if (fromUrl) return fromUrl;
       return sessionStorage.getItem(`homeFilter:sortBy:${SORT_STORAGE_VERSION}`) || "addedAt";
     }
     return "addedAt";
   });
   const [sortOrder, setSortOrder] = useState<string>(() => {
     if (typeof window !== "undefined") {
+      const fromUrl = new URLSearchParams(window.location.search).get("sortOrder");
+      if (fromUrl === "asc" || fromUrl === "desc") return fromUrl;
       return sessionStorage.getItem(`homeFilter:sortOrder:${SORT_STORAGE_VERSION}`) || "desc";
     }
     return "desc";
@@ -367,19 +377,17 @@ export default function BooksPage() {
   // 删除动画状态
   const [removingIds, setRemovingIds] = useState<Set<string>>(new Set());
 
-  // Pagination — 优先从 sessionStorage 恢复（最可靠），其次从 URL 恢复
+  // Pagination — 优先从 URL 显式参数恢复，其次从 sessionStorage 恢复
   const [currentPage, setCurrentPage] = useState(() => {
     if (typeof window !== "undefined") {
-      // 优先从 sessionStorage 恢复
-      const saved = sessionStorage.getItem("homePage");
-      if (saved) {
-        const n = parseInt(saved, 10);
-        if (n > 0) return n;
-      }
-      // 其次从 URL 查询参数读取
       const p = new URLSearchParams(window.location.search).get("page");
       if (p) {
         const n = parseInt(p, 10);
+        if (n > 0) return n;
+      }
+      const saved = sessionStorage.getItem("homePage");
+      if (saved) {
+        const n = parseInt(saved, 10);
         if (n > 0) return n;
       }
     }
@@ -450,7 +458,20 @@ export default function BooksPage() {
   const effectiveCategories = categories.filter(c => c.count > 0);
 
   const activePage = currentPage;
-  const setActivePage = setCurrentPage;
+  const scrollRestoredRef = useRef(false);
+  const lastScrollYRef = useRef(0);
+
+  // 翻页时重置滚动位置并立即回到页面顶部（避免手机端停留在上一页底部）
+  const setActivePage = useCallback((v: number | ((prev: number) => number)) => {
+    setCurrentPage(v);
+    lastScrollYRef.current = 0;
+    try {
+      sessionStorage.setItem("homeScrollY", "0");
+    } catch {}
+    if (typeof window !== "undefined") {
+      window.scrollTo(0, 0);
+    }
+  }, []);
 
   // Reset to page 1 when filters change（使用受保护的 setter，在挂载保护期内不会重置页码）
   const filterKeyRef = useRef(
@@ -512,29 +533,42 @@ export default function BooksPage() {
   }, [displayComics]);
 
   // ── 滚动位置保存 & 恢复 ──
-  // 离开页面时保存滚动位置
+  // 滚动时实时记录最新位置（避免 SPA 切换路由先归零 scrollY 导致卸载时把 0 覆盖进去）
   useEffect(() => {
-    const handleBeforeUnload = () => {
-      sessionStorage.setItem("homeScrollY", String(window.scrollY));
+    const saveScroll = (y: number) => {
+      if (!scrollRestoredRef.current) return;
+      lastScrollYRef.current = y;
+      try {
+        sessionStorage.setItem("homeScrollY", String(y));
+      } catch {}
     };
-    // 使用 visibilitychange 和 beforeunload 双重保存
+    const handleScroll = () => {
+      saveScroll(window.scrollY);
+    };
+    const handleBeforeUnload = () => {
+      saveScroll(window.scrollY);
+    };
     const handleVisibility = () => {
       if (document.visibilityState === "hidden") {
-        sessionStorage.setItem("homeScrollY", String(window.scrollY));
+        saveScroll(window.scrollY);
       }
     };
+    window.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("beforeunload", handleBeforeUnload);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
-      // 组件卸载时保存（SPA 内部导航）
-      sessionStorage.setItem("homeScrollY", String(window.scrollY));
+      if (scrollRestoredRef.current) {
+        try {
+          sessionStorage.setItem("homeScrollY", String(lastScrollYRef.current));
+        } catch {}
+      }
+      window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 
   // 数据加载完成后恢复滚动位置（仅首次加载时恢复一次）
-  const scrollRestoredRef = useRef(false);
   useEffect(() => {
     if (scrollRestoredRef.current) return;
     if (loading || fetching) return;
@@ -543,9 +577,16 @@ export default function BooksPage() {
     if (savedY) {
       const y = parseInt(savedY, 10);
       if (!isNaN(y) && y > 0) {
-        // 延迟恢复，确保 DOM 已渲染
+        lastScrollYRef.current = y;
+        // 延迟恢复，确保网格 DOM 已完成排版；移动端首帧高度尚未撑开时补滚一次
+        const applyScroll = () => window.scrollTo(0, y);
         requestAnimationFrame(() => {
-          window.scrollTo(0, y);
+          applyScroll();
+          window.setTimeout(() => {
+            if (Math.abs(window.scrollY - y) > 20) {
+              applyScroll();
+            }
+          }, 120);
         });
       }
     }
@@ -647,14 +688,18 @@ export default function BooksPage() {
   }, []);
 
   const handleSelectAll = useCallback(() => {
-    const allComicIds = new Set(sortedComics.map((c) => c.id));
-    const allComicsSelected = selectedIds.size === allComicIds.size;
-    if (allComicsSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(allComicIds);
-    }
-  }, [sortedComics, selectedIds.size]);
+    const pageIds = sortedComics.map((c) => c.id);
+    const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allPageSelected) {
+        pageIds.forEach((id) => next.delete(id));
+      } else {
+        pageIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  }, [sortedComics, selectedIds]);
 
   const exitBatchMode = useCallback(() => {
     setBatchMode(false);
@@ -1048,7 +1093,8 @@ export default function BooksPage() {
               {/* Sort & Filter Controls — horizontally scrollable on mobile */}
               <div className="w-full sm:w-auto overflow-x-auto scrollbar-hide" style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}>
                 <div className="flex items-center gap-1.5 sm:gap-2 min-w-max">
-                {/* Detect Duplicates */}
+                {/* Detect Duplicates — 仅可管理书库/管理员 */}
+                {hasManageableLibrary && (
                 <button
                   onClick={() => setShowDuplicates(true)}
                   className="motion-button flex h-8 items-center gap-1.5 rounded-lg border border-border/40 bg-card px-2.5 sm:px-3 text-xs font-medium text-muted transition-all hover:text-foreground"
@@ -1057,6 +1103,7 @@ export default function BooksPage() {
                   <Copy className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t.duplicates.detect}</span>
                 </button>
+                )}
 
                 {/* 标签补全 — JM 在线源为无标签旧书匹配补标(弹窗选择流) */}
                 {hasManageableLibrary && (
@@ -1189,7 +1236,10 @@ export default function BooksPage() {
                 <CategoryFilter
                   categories={effectiveCategories}
                   selectedCategory={selectedCategory}
-                  onCategorySelect={setSelectedCategory}
+                  onCategorySelect={(cat) => {
+                    setSelectedCategory(cat);
+                    if (cat) setUncategorized(false);
+                  }}
                 />
               </div>
             )}
@@ -1200,16 +1250,20 @@ export default function BooksPage() {
                 allTags={allTags}
                 scenarios={scenarioGroups}
                 selectedTags={selectedTags}
-                onTagToggle={handleTagToggle}
+                onTagToggle={(tag) => {
+                  setUntagged(false);
+                  handleTagToggle(tag);
+                }}
                 onClearAll={() => setSelectedTags([])}
               />
             </div>
 
               {/* Clear filters — visible when any filter is active */}
-              {(favoritesOnly || readingStatusFilter || uncategorized || untagged || selectedCategory || selectedTags.length > 0 || selectedLibraryIds.length > 0) && (
+              {(searchQuery || favoritesOnly || readingStatusFilter || uncategorized || untagged || selectedCategory || selectedTags.length > 0 || selectedLibraryIds.length > 0) && (
                 <div className="flex items-center">
                   <button
                     onClick={() => {
+                      setSearchQuery("");
                       setFavoritesOnly(false);
                       setReadingStatusFilter("");
                       setUncategorized(false);
@@ -1239,7 +1293,7 @@ export default function BooksPage() {
                 {aiSearchResults.length > 0 ? (
                   <div className="space-y-2">
                     {aiSearchResults.map((result) => (
-                      <a
+                      <Link
                         key={result.comicId}
                         href={`/comic/${result.comicId}`}
                         className="flex items-center gap-4 rounded-xl border border-purple-500/15 bg-purple-500/5 p-3 transition-all hover:border-purple-500/30 hover:bg-purple-500/10"
@@ -1262,7 +1316,7 @@ export default function BooksPage() {
                             ))}
                           </div>
                         )}
-                      </a>
+                      </Link>
                     ))}
                   </div>
                 ) : !aiSearchLoading ? (
@@ -1320,31 +1374,37 @@ export default function BooksPage() {
                     </ScrollReveal>
                 ))}
               </div>
-            ) : (
+            ) : (() => {
+              const hasActiveFilters = Boolean(
+                searchQuery.trim() ||
+                favoritesOnly ||
+                readingStatusFilter ||
+                uncategorized ||
+                untagged ||
+                selectedCategory ||
+                selectedTags.length > 0 ||
+                selectedLibraryIds.length > 0
+              );
+              const isTrulyEmpty = apiTotal === 0 && !hasActiveFilters;
+              return (
               <div className="flex flex-col items-center justify-center py-24 sm:py-32 text-center">
                 <div className="mb-4 flex h-20 w-20 items-center justify-center rounded-2xl bg-card">
-                  <span className="text-4xl">{favoritesOnly ? "❤️" : apiTotal === 0 ? "📚" : "🔍"}</span>
+                  <span className="text-4xl">{favoritesOnly ? "❤️" : isTrulyEmpty ? "📚" : "🔍"}</span>
                 </div>
                 <h3 className="mb-2 text-lg font-medium text-foreground/80">
-                  {apiTotal === 0 ? t.home.emptyLibrary : t.home.noMatchingComics}
+                  {isTrulyEmpty ? t.home.emptyLibrary : t.home.noMatchingComics}
                 </h3>
                 <p className="max-w-sm text-sm text-muted mb-5">
-                  {apiTotal === 0
-                    ? selectedLibraryIds.length > 0
+                  {isTrulyEmpty
+                    ? t.home.emptyLibraryHint
+                    : selectedLibraryIds.length > 0 && !searchQuery.trim() && !favoritesOnly && !readingStatusFilter && !uncategorized && !untagged && !selectedCategory && selectedTags.length === 0
                       ? "当前书库还没有内容，你可以切换到全部，或去书库管理中扫描/导入内容。"
-                      : t.home.emptyLibraryHint
-                    : t.home.noMatchingHint}
+                      : t.home.noMatchingHint}
                 </p>
                 {/* 引导性操作按钮 */}
                 <div className="flex flex-wrap items-center justify-center gap-3">
-                  {favoritesOnly ? (
-                    <button
-                      onClick={() => setFavoritesOnly(false)}
-                      className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
-                    >
-                      ✖ {t.dataExport?.clearFilters || "清除筛选条件"}
-                    </button>
-                  ) : apiTotal === 0 ? (
+                  {isTrulyEmpty ? (
+                    hasManageableLibrary && (
                     <>
                       <button
                         onClick={handleUpload}
@@ -1362,6 +1422,7 @@ export default function BooksPage() {
                         🔄 {t.dataExport?.scanDirs || "扫描目录"}
                       </button>
                     </>
+                    )
                   ) : (
                     <button
                       onClick={() => {
@@ -1381,7 +1442,8 @@ export default function BooksPage() {
                   )}
                 </div>
               </div>
-            )}
+              );
+            })()}
             </div>
 
             {/* Pagination */}
@@ -1508,17 +1570,19 @@ export default function BooksPage() {
                     onChange={(e) => {
                       const newSize = parseInt(e.target.value);
                       setPageSize(newSize);
-                      setCurrentPage(1);
-                      fetch(apiPath("/api/site-settings"))
-                        .then((r) => r.json())
-                        .then((data) => {
-                          fetch(apiPath("/api/site-settings"), {
-                            method: "PUT",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ ...data, pageSize: newSize }),
-                          });
-                        })
-                        .catch(() => {});
+                      setActivePage(1);
+                      if (isAdmin) {
+                        fetch(apiPath("/api/site-settings"))
+                          .then((r) => r.json())
+                          .then((data) => {
+                            fetch(apiPath("/api/site-settings"), {
+                              method: "PUT",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ ...data, pageSize: newSize }),
+                            });
+                          })
+                          .catch(() => {});
+                      }
                     }}
                     className="motion-button rounded-lg border border-border/60 bg-card px-2 py-1 text-xs text-foreground outline-none focus:border-accent/50 transition-colors"
                   >

@@ -46,15 +46,22 @@ export default function DashboardTopBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // 点击外部关闭菜单
+  // 点击外部或按 Escape 关闭菜单
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
     document.addEventListener("mousedown", handleClick);
-    return () => document.removeEventListener("mousedown", handleClick);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleClick);
+      document.removeEventListener("keydown", handleKey);
+    };
   }, []);
 
   return (
@@ -114,6 +121,16 @@ export default function DashboardTopBar({
 
           {menuOpen && (
             <div className="absolute right-0 top-full mt-2 w-48 rounded-lg border border-border bg-elevated/95 py-1.5 shadow-xl backdrop-blur-xl animate-modal-in">
+              {isAdmin && onUpload && (
+                <button
+                  onClick={() => { onUpload(); setMenuOpen(false); }}
+                  disabled={uploading}
+                  className="sm:hidden flex w-full items-center gap-3 px-4 py-2.5 text-sm text-foreground hover:bg-card-hover transition-colors disabled:opacity-50"
+                >
+                  {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                  {uploading ? "上传中..." : "上传"}
+                </button>
+              )}
               <button
                 onClick={() => { toggleTheme(); setMenuOpen(false); }}
                 className="flex w-full items-center gap-3 px-4 py-2.5 text-sm text-foreground hover:bg-card-hover transition-colors"

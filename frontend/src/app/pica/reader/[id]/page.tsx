@@ -511,7 +511,7 @@ export default function PicaReaderPage() {
           type="button"
           aria-label="章节导航"
           onClick={() => setChapterNavOpen((v) => !v)}
-          className={`fixed bottom-5 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-transform active:scale-95 ${
+          className={`fixed ${toolbarVisible ? "bottom-24" : "bottom-5"} right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all active:scale-95 ${
             readerTheme === "day"
               ? "border-black/[0.06] bg-white/85 text-gray-700 shadow-black/10"
               : "border-white/[0.08] bg-zinc-900/85 text-white/80 shadow-black/40"
@@ -520,8 +520,10 @@ export default function PicaReaderPage() {
           <Layers className="h-5 w-5" />
         </button>
         {chapterNavOpen && (
+          <>
+          <div className="fixed inset-0 z-[64]" onClick={() => setChapterNavOpen(false)} />
           <div
-            className={`fixed bottom-20 right-4 z-[65] flex max-h-[60vh] w-72 flex-col overflow-hidden rounded-xl border shadow-2xl ${
+            className={`fixed ${toolbarVisible ? "bottom-36" : "bottom-20"} right-4 z-[65] flex max-h-[60vh] w-72 flex-col overflow-hidden rounded-xl border shadow-2xl ${
               readerTheme === "day"
                 ? "border-black/[0.06] bg-white shadow-black/10"
                 : "border-white/[0.08] bg-zinc-900 shadow-black/40"
@@ -578,6 +580,7 @@ export default function PicaReaderPage() {
               )}
             </div>
           </div>
+          </>
         )}
 
         {/* 批量下载浮动入口(左下,避开右下角章节导航) */}
@@ -589,7 +592,7 @@ export default function PicaReaderPage() {
             currentTitle: currentEpisode?.title,
           }}
           label="批量下载"
-          className={`fixed bottom-5 left-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-transform active:scale-95 ${
+          className={`fixed ${toolbarVisible ? "bottom-24" : "bottom-5"} left-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all active:scale-95 ${
             readerTheme === "day"
               ? "border-black/[0.06] bg-white/85 text-gray-700 shadow-black/10"
               : "border-white/[0.08] bg-zinc-900/85 text-white/80 shadow-black/40"

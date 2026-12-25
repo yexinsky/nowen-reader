@@ -76,7 +76,7 @@ export default function Navbar({
           title={t.navbar?.backToDashboard || "返回仪表盘"}
         >
           {siteIcon ? (
-            <img src={apiPath(`/api/site-settings/icon?t=${Date.now()}`)} alt="Site Icon" className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg object-contain" />
+            <img src={apiPath(`/api/site-settings/icon?v=${encodeURIComponent(String(siteIcon))}`)} alt="Site Icon" className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg object-contain" />
           ) : (
             <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg bg-accent shadow-lg shadow-accent/20">
               <BookMarked className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-white" />
@@ -132,8 +132,8 @@ export default function Navbar({
 
         {/* Right Actions */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-          {/* Upload — 仅管理员可见（桌面端保留主按钮，移动端收入菜单） */}
-          {isAdmin && (
+          {/* Upload — 仅管理员且传入 onUpload 时可见（桌面端保留主按钮，移动端收入菜单） */}
+          {isAdmin && onUpload && (
           <button
             onClick={onUpload}
             disabled={uploading}
@@ -248,7 +248,7 @@ function MoreMenu({
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-1.5 w-56 bg-card border border-border rounded-xl shadow-xl shadow-black/20 z-50 overflow-hidden backdrop-blur-xl" role="menu">
+        <div className="absolute right-0 top-full mt-1.5 w-56 max-h-[calc(100dvh-5rem)] overflow-y-auto bg-card border border-border rounded-xl shadow-xl shadow-black/20 z-50 backdrop-blur-xl" role="menu">
           {/* 管理员操作 */}
           {isAdmin && (
             <>

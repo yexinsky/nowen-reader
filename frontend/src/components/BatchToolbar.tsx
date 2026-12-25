@@ -69,7 +69,7 @@ export default function BatchToolbar({
 
   return (
     <>
-      <div className="fixed bottom-14 sm:bottom-0 left-0 right-0 z-50 border-t border-white/[0.06] bg-[#070A0F]/95 px-3 sm:px-6 py-2 sm:py-3 backdrop-blur-2xl safe-bottom animate-toolbar-in">
+      <div className="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:bottom-0 left-0 lg:left-[220px] xl:left-[240px] right-0 z-50 border-t border-white/[0.06] bg-[#070A0F]/95 px-3 sm:px-6 py-2 sm:py-3 backdrop-blur-2xl sm:safe-bottom animate-toolbar-in">
         <div className="mx-auto flex max-w-[1800px] flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-3">
             <CheckSquare className="h-4 w-4 text-accent" />
@@ -105,7 +105,12 @@ export default function BatchToolbar({
             {/* Add Tags — 仅管理员 */}
             {isAdmin && onAddTags && (
             <button
-              onClick={() => setShowTagInput(!showTagInput)}
+              onClick={() => {
+                setShowTagInput(!showTagInput);
+                setShowRemoveTagInput(false);
+                setShowCategoryPicker(false);
+                setShowStatusPicker(false);
+              }}
               className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
                 showTagInput
                   ? "bg-accent/20 text-accent"
@@ -115,6 +120,48 @@ export default function BatchToolbar({
             >
               <Tag className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t.batch.tags}</span>
+            </button>
+            )}
+
+            {/* Remove Tags — 仅管理员 */}
+            {isAdmin && onRemoveTags && (
+            <button
+              onClick={() => {
+                setShowRemoveTagInput(!showRemoveTagInput);
+                setShowTagInput(false);
+                setShowCategoryPicker(false);
+                setShowStatusPicker(false);
+              }}
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
+                showRemoveTagInput
+                  ? "bg-orange-500/20 text-orange-400"
+                  : "bg-card text-muted hover:bg-card-hover"
+              }`}
+              title="移除标签"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">移除标签</span>
+            </button>
+            )}
+
+            {/* Reading Status */}
+            {onSetReadingStatus && (
+            <button
+              onClick={() => {
+                setShowStatusPicker(!showStatusPicker);
+                setShowTagInput(false);
+                setShowRemoveTagInput(false);
+                setShowCategoryPicker(false);
+              }}
+              className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors ${
+                showStatusPicker
+                  ? "bg-blue-500/20 text-blue-400"
+                  : "bg-card text-muted hover:bg-card-hover"
+              }`}
+              title="阅读状态"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">状态</span>
             </button>
             )}
 
@@ -286,8 +333,6 @@ export default function BatchToolbar({
             </div>
           </div>
         )}
-      </div>
-
 
         {/* Remove Tags Input */}
         {showRemoveTagInput && onRemoveTags && (
@@ -350,6 +395,7 @@ export default function BatchToolbar({
             </div>
           </div>
         )}
+      </div>
 
       {/* Delete Confirm Modal */}
       {showDeleteConfirm && onDelete && (

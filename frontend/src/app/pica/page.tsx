@@ -142,7 +142,8 @@ function UserCard() {
 
   const avatarUrl = resolvePicaUrl(userInfo.avatarUrl);
   const initial = (userInfo.name || "?").trim().charAt(0).toUpperCase() || "?";
-  const punched = !!userInfo.isPunched;
+  const [localPunched, setLocalPunched] = useState(false);
+  const punched = localPunched || !!userInfo.isPunched;
 
   const handlePunchIn = async () => {
     if (punching || punched) return;
@@ -150,6 +151,7 @@ function UserCard() {
     setPunchHint(null);
     try {
       await picaPunchIn();
+      setLocalPunched(true);
       setPunchHint("打卡成功,经验 +10");
       // 本地快照同步打卡态(下次进入页面经 profile 校验刷新)
       try {

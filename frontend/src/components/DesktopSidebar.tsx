@@ -88,7 +88,7 @@ export default function DesktopSidebar() {
       <div className="flex items-center gap-3 px-5 h-[72px] shrink-0">
         {siteIcon ? (
           <img
-            src={apiPath(`/api/site-settings/icon?t=${Date.now()}`)}
+            src={apiPath(`/api/site-settings/icon?v=${encodeURIComponent(String(siteIcon))}`)}
             alt={`${siteName} 图标`}
             className="h-9 w-9 rounded-lg object-contain"
           />

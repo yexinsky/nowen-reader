@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   HardDrive,
   Database,
@@ -102,9 +102,11 @@ export default function DataAdminPage() {
   });
   const [thresholdDirty, setThresholdDirty] = useState(false);
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = (tone: "ok" | "err", msg: string) => {
     setToast({ tone, msg });
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   };
 
   const refresh = useCallback(
@@ -114,7 +116,7 @@ export default function DataAdminPage() {
         const res = await fetchStorageOverview(fresh);
         setData(res);
         setError(null);
-        if (res.threshold) {
+        if (res.threshold && !thresholdDirty) {
           setThreshold(res.threshold);
         }
       } catch (e: any) {
@@ -124,7 +126,7 @@ export default function DataAdminPage() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
+    [thresholdDirty]
   );
 
   useEffect(() => {
@@ -521,8 +523,8 @@ export default function DataAdminPage() {
           {/* 表统计 */}
           <div className="px-4 py-3">
             <div className="mb-2 text-xs text-muted">各表行数与估算占用</div>
-            <div className="overflow-hidden rounded border border-border">
-              <table className="w-full text-sm">
+            <div className="overflow-x-auto rounded border border-border">
+              <table className="w-full min-w-[420px] text-sm">
                 <thead className="bg-muted/10 text-xs text-muted">
                   <tr>
                     <th className="px-3 py-2 text-left font-normal">表名</th>

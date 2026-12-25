@@ -13,10 +13,13 @@
  * 3. 背景可滚动时长页面被手势顶偏 → 弹层打开期间锁定 body 滚动。
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
+
+/** 弹层栈：多层 Sheet 叠加时，Escape 只关闭最顶层 */
+const sheetStack: symbol[] = [];
 
 /** 背景滚动锁的引用计数:多层弹层叠加时,只由最后关闭的一层还原 */
 let lockCount = 0;
@@ -66,20 +69,40 @@ export interface SheetOverlayProps {
  */
 export function SheetOverlay({ onClose, children, lockScroll = true }: SheetOverlayProps) {
   useBodyScrollLock(lockScroll);
+  const backdropDownRef = useRef(false);
 
   useEffect(() => {
+    const token = Symbol("sheet");
+    sheetStack.push(token);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && sheetStack[sheetStack.length - 1] === token) {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      const idx = sheetStack.lastIndexOf(token);
+      if (idx >= 0) sheetStack.splice(idx, 1);
+    };
   }, [onClose]);
 
   return (
     <Portal>
       <div
+        role="dialog"
+        aria-modal="true"
         className="sheet-layer fixed inset-x-0 top-0 z-[70] flex items-end justify-center bg-black/50 backdrop-blur-[2px] sm:inset-0 sm:h-auto sm:items-center"
-        onClick={onClose}
+        onMouseDown={(e) => {
+          backdropDownRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && backdropDownRef.current) {
+            onClose();
+          }
+          backdropDownRef.current = false;
+        }}
       >
         {children}
       </div>

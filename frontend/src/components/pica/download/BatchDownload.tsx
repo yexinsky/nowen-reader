@@ -16,6 +16,7 @@ import {
   PicaDownloadDialog,
   type PicaDownloadBatchItem,
 } from "@/components/pica/download/DownloadDialog";
+import { PicaDownloadTasksPanel } from "@/components/pica/download/DownloadTasks";
 import { BatchActionBar, BatchActionBarSpacer } from "@/components/BatchActionBar";
 
 interface BatchSelectionValue {
@@ -43,9 +44,15 @@ export function PicaBatchSelectionProvider({
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
 
-  // 列表变化(翻页/筛选/切换 Tab)时丢弃已不在列表中的选择,避免误下
+  // 列表变化(翻页/筛选/切换 Tab)时丢弃已不在列表中的选择;列表清空时自动退出多选
   useEffect(() => {
+    if (comics.length === 0) {
+      setSelectMode(false);
+      setSelected(new Set());
+      return;
+    }
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       const alive = new Set(comics.map((c) => c.id));
@@ -146,7 +153,9 @@ export function PicaBatchSelectionProvider({
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         batch={selectedComics}
+        onOpenTasks={() => setTasksOpen(true)}
       />
+      <PicaDownloadTasksPanel open={tasksOpen} onClose={() => setTasksOpen(false)} />
     </BatchSelectionContext.Provider>
   );
 }

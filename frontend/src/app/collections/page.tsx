@@ -488,9 +488,9 @@ export default function CollectionsPage() {
       />
       <div className="border-b border-border/30 bg-background/80">
         <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
-          {/* 批量操作工具栏 */}
+          {/* 批量操作工具栏（仅桌面端显示，移动端由下方独立条渲染） */}
           {batchMode && (
-            <div className="flex items-center gap-2 pb-2 border-b border-accent/20 mb-2 animate-card-in">
+            <div className="hidden sm:flex items-center gap-2 pb-2 border-b border-accent/20 mb-2 animate-card-in">
               <button
                 onClick={toggleSelectAll}
                 className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-muted hover:text-foreground hover:bg-card transition-colors"
@@ -581,7 +581,7 @@ export default function CollectionsPage() {
               {(["comic", "novel"] as ContentFilter[]).map((filter) => (
                 <button
                   key={filter}
-                  onClick={() => setContentFilter(filter)}
+                  onClick={() => { setContentFilter(filter); setSelectedIds(new Set()); }}
                   className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                     contentFilter === filter
                       ? "bg-accent text-white"
@@ -726,7 +726,7 @@ export default function CollectionsPage() {
           {(["comic", "novel"] as ContentFilter[]).map((filter) => (
             <button
               key={filter}
-              onClick={() => setContentFilter(filter)}
+              onClick={() => { setContentFilter(filter); setSelectedIds(new Set()); }}
               className={`flex-1 rounded-lg py-2 text-xs font-medium transition-colors ${
                 contentFilter === filter
                   ? "bg-accent text-white"
@@ -835,7 +835,7 @@ export default function CollectionsPage() {
           <div className="mt-6 sm:mt-8 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
             {/* 首页 */}
             <button
-              onClick={() => setCurrentPage(1)}
+              onClick={() => { setCurrentPage(1); window.scrollTo(0, 0); }}
               disabled={currentPage === 1}
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-border/60 text-sm text-muted transition-colors hover:border-border hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
               title={tCollections.firstPage || "首页"}
@@ -844,7 +844,7 @@ export default function CollectionsPage() {
             </button>
             {/* 上一页 */}
             <button
-              onClick={() => setCurrentPage((p: number) => Math.max(1, p - 1))}
+              onClick={() => { setCurrentPage((p: number) => Math.max(1, p - 1)); window.scrollTo(0, 0); }}
               disabled={currentPage === 1}
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-border/60 text-sm text-muted transition-colors hover:border-border hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
               title={tCollections.prevPage || "上一页"}
@@ -875,7 +875,7 @@ export default function CollectionsPage() {
                 ) : (
                   <button
                     key={p}
-                    onClick={() => setCurrentPage(p)}
+                    onClick={() => { setCurrentPage(p); window.scrollTo(0, 0); }}
                     className={`flex h-8 min-w-[32px] sm:h-9 sm:min-w-[36px] items-center justify-center rounded-lg px-1.5 sm:px-2 text-xs sm:text-sm font-medium transition-colors ${
                       currentPage === p
                         ? "bg-accent text-white"
@@ -890,7 +890,7 @@ export default function CollectionsPage() {
 
             {/* 下一页 */}
             <button
-              onClick={() => setCurrentPage((p: number) => Math.min(collectionsTotalPages, p + 1))}
+              onClick={() => { setCurrentPage((p: number) => Math.min(collectionsTotalPages, p + 1)); window.scrollTo(0, 0); }}
               disabled={currentPage === collectionsTotalPages}
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-border/60 text-sm text-muted transition-colors hover:border-border hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
               title={tCollections.nextPage || "下一页"}
@@ -899,7 +899,7 @@ export default function CollectionsPage() {
             </button>
             {/* 末页 */}
             <button
-              onClick={() => setCurrentPage(collectionsTotalPages)}
+              onClick={() => { setCurrentPage(collectionsTotalPages); window.scrollTo(0, 0); }}
               disabled={currentPage === collectionsTotalPages}
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-border/60 text-sm text-muted transition-colors hover:border-border hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
               title={tCollections.lastPage || "末页"}
@@ -925,6 +925,7 @@ export default function CollectionsPage() {
                     const val = parseInt((e.target as HTMLInputElement).value, 10);
                     if (val >= 1 && val <= collectionsTotalPages) {
                       setCurrentPage(val);
+                      window.scrollTo(0, 0);
                       (e.target as HTMLInputElement).value = "";
                       (e.target as HTMLInputElement).blur();
                     }
@@ -934,6 +935,7 @@ export default function CollectionsPage() {
                   const val = parseInt(e.target.value, 10);
                   if (val >= 1 && val <= collectionsTotalPages) {
                     setCurrentPage(val);
+                    window.scrollTo(0, 0);
                     e.target.value = "";
                   }
                 }}
@@ -944,6 +946,7 @@ export default function CollectionsPage() {
                   const val = parseInt(input?.value, 10);
                   if (val >= 1 && val <= collectionsTotalPages) {
                     setCurrentPage(val);
+                    window.scrollTo(0, 0);
                     input.value = "";
                   }
                 }}
@@ -1373,6 +1376,7 @@ function CollectionGridCard({
                 }`}
                 sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
                 onLoad={() => setCoverLoaded(true)}
+                onError={() => setCoverLoaded(true)}
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-accent/20 to-accent/5">
@@ -1557,13 +1561,13 @@ function CollectionListCard({
           <div className="flex items-center gap-1 flex-shrink-0">
             <Link
               href={`/group/${group.id}?contentType=${contentFilter}`}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted opacity-0 transition-all hover:bg-accent/10 hover:text-accent group-hover:opacity-100"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted opacity-80 sm:opacity-0 transition-all hover:bg-accent/10 hover:text-accent sm:group-hover:opacity-100"
             >
               <BookOpen className="h-4 w-4" />
             </Link>
             <button
               onClick={() => onDelete(group.id)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 group-hover:opacity-100"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-muted opacity-80 sm:opacity-0 transition-all hover:bg-red-500/10 hover:text-red-400 sm:group-hover:opacity-100"
             >
               <Trash2 className="h-4 w-4" />
             </button>

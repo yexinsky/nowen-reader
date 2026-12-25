@@ -296,9 +296,9 @@ function SearchContent() {
   const loadPage = useCallback(
     async (conditions: SearchConditions, nextPage: number) => {
       const req = ++reqRef.current;
+      setError(null);
       if (nextPage === 1) {
         setLoading(true);
-        setError(null);
         setItems([]);
       } else {
         setLoadingMore(true);

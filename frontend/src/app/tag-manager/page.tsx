@@ -482,6 +482,8 @@ export default function TagManagerPage() {
       setSortField(field);
       setSortDir("asc");
     }
+    setTagPage(1);
+    setCatPage(1);
   };
 
   const SortIcon = ({ field }: { field: SortField }) => {
@@ -1063,18 +1065,17 @@ export default function TagManagerPage() {
     const idx = sorted.findIndex((s) => s.id === id);
     const targetIdx = idx + dir;
     if (idx < 0 || targetIdx < 0 || targetIdx >= sorted.length) return;
-    const a = sorted[idx];
-    const b = sorted[targetIdx];
-    const result = await updateTagScenario(a.id, { sortOrder: b.sortOrder ?? targetIdx });
-    if (result.ok) {
-      const result2 = await updateTagScenario(b.id, { sortOrder: a.sortOrder ?? idx });
-      if (result2.ok) {
-        await loadData();
-      } else {
-        showToast(result2.error || "排序失败", "error");
-      }
+    const reordered = [...sorted];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+    const results = await Promise.all(
+      reordered.map((s, order) => updateTagScenario(s.id, { sortOrder: order }))
+    );
+    const failed = results.find((r) => !r.ok);
+    if (failed) {
+      showToast(failed.error || "排序失败", "error");
     } else {
-      showToast(result.error || "排序失败", "error");
+      await loadData();
     }
   };
 
@@ -1403,7 +1404,10 @@ export default function TagManagerPage() {
             <div className="flex flex-wrap items-center gap-2">
               {aiNormGroups.some((g) => !g.applied && !g.error) && !aiRunning && (
                 <button
-                  onClick={applyAllAINormGroups}
+                  onClick={() => {
+                    if (!window.confirm("确定要执行全部 AI 标签合并建议吗？")) return;
+                    void applyAllAINormGroups();
+                  }}
                   disabled={!!aiNormBusyKey}
                   className="flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/10 px-3 py-2 text-xs font-medium text-purple-400 transition-colors hover:bg-purple-500/20 disabled:opacity-50"
                 >
@@ -1417,7 +1421,10 @@ export default function TagManagerPage() {
               )}
               {aiMappings.length > 0 && !aiRunning && (
                 <button
-                  onClick={applyAIMappings}
+                  onClick={() => {
+                    if (!window.confirm(`确定要应用已选中的 ${aiMappingChecked.size} 条 AI 标签归并/删除操作吗？`)) return;
+                    void applyAIMappings();
+                  }}
                   disabled={aiMappingApplying || aiMappingChecked.size === 0}
                   className="flex items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-500/10 px-3 py-2 text-xs font-medium text-purple-400 transition-colors hover:bg-purple-500/20 disabled:opacity-50"
                   title="应用前自动创建快照；归并可撤销"
@@ -2081,9 +2088,13 @@ export default function TagManagerPage() {
                       {cat.count}
                     </span>
 
-                    {/* Actions — always visible on mobile, hover on desktop */}
+                    {/* Actions — always visible on mobile or while editing, hover on desktop */}
                     {isAdmin && (
-                      <div className="flex shrink-0 items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <div className={`flex shrink-0 items-center gap-1 transition-opacity ${
+                        editingCategory === cat.slug
+                          ? "opacity-100"
+                          : "sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+                      }`}>
                         {editingCategory === cat.slug ? (
                           <>
                             <button

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -110,10 +111,22 @@ export default function SeriesDetailPage() {
   }, [detail]);
 
   const visibleItems = useMemo(() => {
-    if (!detail || activeSection === "all") return allItems;
-    if (activeSection === "unsectioned") return detail.unsectioned;
-    return detail.sections.find((section) => section.id === activeSection)?.items || [];
-  }, [activeSection, allItems, detail]);
+    let base: SeriesItem[] = [];
+    if (!detail || activeSection === "all") base = allItems;
+    else if (activeSection === "unsectioned") base = detail.unsectioned;
+    else base = detail.sections.find((section) => section.id === activeSection)?.items || [];
+    if (!manageStructure) return base;
+    return [...base].sort((a, b) => (draftItems[a.comic.id]?.sortIndex ?? a.sortIndex) - (draftItems[b.comic.id]?.sortIndex ?? b.sortIndex));
+  }, [activeSection, allItems, detail, manageStructure, draftItems]);
+
+  const resetDraft = useCallback(() => {
+    if (!detail) return;
+    const draft: Record<string, { sectionId: string; sortIndex: number }> = {};
+    [...detail.unsectioned, ...detail.sections.flatMap((section) => section.items)].forEach((item) => {
+      draft[item.comic.id] = { sectionId: item.sectionId || "", sortIndex: item.sortIndex };
+    });
+    setDraftItems(draft);
+  }, [detail]);
 
   const continueItem = useMemo(() => {
     const inProgress = allItems.find((item) => itemProgress(item) > 0 && !isFinished(item));
@@ -127,22 +140,31 @@ export default function SeriesDetailPage() {
     const index = ordered.findIndex((item) => item.comic.id === comicId);
     const target = index + direction;
     if (index < 0 || target < 0 || target >= ordered.length) return;
-    const current = ordered[index];
-    const other = ordered[target];
-    setDraftItems((previous) => ({
-      ...previous,
-      [current.comic.id]: { ...(previous[current.comic.id] || { sectionId: current.sectionId || "" }), sortIndex: previous[other.comic.id]?.sortIndex ?? other.sortIndex },
-      [other.comic.id]: { ...(previous[other.comic.id] || { sectionId: other.sectionId || "" }), sortIndex: previous[current.comic.id]?.sortIndex ?? current.sortIndex },
-    }));
+    const reordered = [...ordered];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(target, 0, moved);
+    setDraftItems((previous) => {
+      const next = { ...previous };
+      reordered.forEach((item, idx) => {
+        next[item.comic.id] = {
+          ...(previous[item.comic.id] || { sectionId: item.sectionId || "" }),
+          sortIndex: idx,
+        };
+      });
+      return next;
+    });
   };
 
   const saveTitle = async () => {
     if (!detail || !title.trim()) return;
     setBusy(true);
+    setError("");
     try {
       await updateSeries(detail.series.id, { title: title.trim(), manualLocked: true });
       await load();
       setEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存标题失败");
     } finally {
       setBusy(false);
     }
@@ -151,9 +173,12 @@ export default function SeriesDetailPage() {
   const toggleLock = async () => {
     if (!detail) return;
     setBusy(true);
+    setError("");
     try {
       await updateSeries(detail.series.id, { manualLocked: !detail.series.manualLocked });
       await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "更新锁定状态失败");
     } finally {
       setBusy(false);
     }
@@ -162,6 +187,7 @@ export default function SeriesDetailPage() {
   const saveStructure = async () => {
     if (!detail) return;
     setBusy(true);
+    setError("");
     try {
       await updateSeriesStructure(
         detail.series.id,
@@ -173,6 +199,8 @@ export default function SeriesDetailPage() {
       );
       await load();
       setManageStructure(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存结构失败");
     } finally {
       setBusy(false);
     }
@@ -181,9 +209,12 @@ export default function SeriesDetailPage() {
   const handleRedetect = async () => {
     if (!detail) return;
     setBusy(true);
+    setError("");
     try {
       await redetectSeries(detail.series.id);
       await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "重新识别失败");
     } finally {
       setBusy(false);
     }
@@ -241,8 +272,30 @@ export default function SeriesDetailPage() {
 
               {editing ? (
                 <div className="mt-3 flex max-w-xl gap-2">
-                  <input value={title} onChange={(event: ChangeEvent<HTMLInputElement>) => setTitle(event.target.value)} className="h-11 flex-1 rounded-xl border border-border bg-background px-3 text-lg font-semibold outline-none focus:border-accent" autoFocus />
-                  <button onClick={saveTitle} disabled={busy} className="flex h-11 items-center gap-1.5 rounded-xl bg-accent px-4 text-sm font-medium text-white"><Save className="h-4 w-4" />保存</button>
+                  <input
+                    value={title}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) => setTitle(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void saveTitle();
+                      if (event.key === "Escape") {
+                        setTitle(series.title);
+                        setEditing(false);
+                      }
+                    }}
+                    className="h-11 flex-1 rounded-xl border border-border bg-background px-3 text-lg font-semibold outline-none focus:border-accent"
+                    autoFocus
+                  />
+                  <button onClick={saveTitle} disabled={busy || !title.trim()} className="flex h-11 items-center gap-1.5 rounded-xl bg-accent px-4 text-sm font-medium text-white disabled:opacity-50"><Save className="h-4 w-4" />保存</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTitle(series.title);
+                      setEditing(false);
+                    }}
+                    className="flex h-11 items-center justify-center rounded-xl border border-border px-3 text-sm text-muted hover:text-foreground"
+                  >
+                    取消
+                  </button>
                 </div>
               ) : (
                 <div className="mt-3 flex items-start gap-2">
@@ -259,7 +312,7 @@ export default function SeriesDetailPage() {
               </div>
 
               <div className="mt-5 flex flex-wrap gap-2">
-                {continueItem && <a href={readerURL(continueItem)} className="flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-sm font-medium text-white shadow-lg shadow-accent/20"><BookOpen className="h-4 w-4" />{itemProgress(continueItem) > 0 ? "继续阅读" : "开始阅读"}</a>}
+                {continueItem && <Link href={readerURL(continueItem)} className="flex h-10 items-center gap-2 rounded-xl bg-accent px-4 text-sm font-medium text-white shadow-lg shadow-accent/20"><BookOpen className="h-4 w-4" />{itemProgress(continueItem) > 0 ? "继续阅读" : "开始阅读"}</Link>}
                 {series.canManage && <button onClick={() => setManageStructure((value) => !value)} className="flex h-10 items-center gap-2 rounded-xl border border-border px-4 text-sm text-foreground hover:bg-background"><Layers3 className="h-4 w-4" />调整结构</button>}
                 {isAdmin && <button onClick={() => setShowScraper(true)} className="flex h-10 items-center gap-2 rounded-xl border border-border px-4 text-sm text-foreground hover:bg-background"><Sparkles className="h-4 w-4 text-purple-400" />刮削元数据</button>}
                 {series.canManage && <button onClick={toggleLock} disabled={busy} className="flex h-10 items-center gap-2 rounded-xl border border-border px-4 text-sm text-muted hover:text-foreground">{series.manualLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}{series.manualLocked ? "恢复自动" : "锁定结构"}</button>}
@@ -302,7 +355,7 @@ export default function SeriesDetailPage() {
         {manageStructure && (
           <div className="mt-5 flex items-center justify-between rounded-2xl border border-accent/30 bg-accent/5 px-4 py-3">
             <div><p className="text-sm font-medium text-foreground">结构管理模式</p><p className="text-xs text-muted">可调整季归属与顺序；保存后自动锁定，后续扫描不会覆盖。</p></div>
-            <div className="flex gap-2"><button onClick={() => setManageStructure(false)} className="rounded-lg px-3 py-2 text-sm text-muted">取消</button><button onClick={saveStructure} disabled={busy} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm text-white"><Check className="h-4 w-4" />保存结构</button></div>
+            <div className="flex gap-2"><button onClick={() => { resetDraft(); setManageStructure(false); }} className="rounded-lg px-3 py-2 text-sm text-muted">取消</button><button onClick={saveStructure} disabled={busy} className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm text-white"><Check className="h-4 w-4" />保存结构</button></div>
           </div>
         )}
 
@@ -316,23 +369,23 @@ export default function SeriesDetailPage() {
               if (viewMode === "grid") {
                 return (
                   <div key={item.comic.id} className="overflow-hidden rounded-2xl border border-border/50 bg-card/65">
-                    <a href={readerURL(item)} className="group block">
+                    <Link href={readerURL(item)} className="group block">
                       <div className="relative aspect-[5/7] overflow-hidden bg-background">
                         <img src={item.comic.coverUrl} alt={item.comic.title} className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
                         <span className="absolute left-2 top-2 rounded-full bg-black/65 px-2 py-1 text-[10px] text-white">{finished ? "已读" : progress > 0 ? `${Math.round(progress)}%` : "未读"}</span>
                         <div className="absolute inset-x-0 bottom-0 h-1 bg-black/35"><div className="h-full bg-accent" style={{ width: `${progress}%` }} /></div>
                       </div>
                       <div className="p-3"><p className="line-clamp-2 text-sm font-medium text-foreground">{item.displayLabel || item.comic.title}</p><p className="mt-1 text-[11px] text-muted">{item.comic.pageCount || 0} 页</p></div>
-                    </a>
-                    {manageStructure && <div className="border-t border-border/50 p-2"><select value={draft.sectionId} onChange={(event: ChangeEvent<HTMLSelectElement>) => setDraftItems((previous) => ({ ...previous, [item.comic.id]: { ...draft, sectionId: event.target.value } }))} className="h-8 w-full rounded-lg bg-background px-2 text-xs"><option value="">未分季</option>{detail.sections.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}</select></div>}
+                    </Link>
+                    {manageStructure && <div className="flex items-center gap-1 border-t border-border/50 p-2"><select value={draft.sectionId} onChange={(event: ChangeEvent<HTMLSelectElement>) => setDraftItems((previous) => ({ ...previous, [item.comic.id]: { ...draft, sectionId: event.target.value } }))} className="h-8 min-w-0 flex-1 rounded-lg bg-background px-2 text-xs"><option value="">未分季</option>{detail.sections.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}</select><button onClick={() => moveDraft(item.comic.id, -1)} disabled={index === 0} className="rounded-md p-1 text-muted disabled:opacity-30"><ChevronUp className="h-4 w-4" /></button><button onClick={() => moveDraft(item.comic.id, 1)} disabled={index === visibleItems.length - 1} className="rounded-md p-1 text-muted disabled:opacity-30"><ChevronDown className="h-4 w-4" /></button></div>}
                   </div>
                 );
               }
               return (
                 <div key={item.comic.id} className="flex items-center gap-3 rounded-2xl border border-border/50 bg-card/60 p-2.5 sm:p-3">
-                  <a href={readerURL(item)} className="relative h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-background"><img src={item.comic.coverUrl} alt={item.comic.title} className="h-full w-full object-cover" /><div className="absolute inset-x-0 bottom-0 h-1 bg-black/35"><div className="h-full bg-accent" style={{ width: `${progress}%` }} /></div></a>
-                  <a href={readerURL(item)} className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-foreground">{item.displayLabel || item.comic.title}</p><p className="mt-1 text-xs text-muted">{item.comic.pageCount || 0} 页 · {formatFileSize(item.comic.fileSize || 0)} · {finished ? "已读" : progress > 0 ? `阅读至 ${Math.round(progress)}%` : "未读"}</p></a>
-                  {manageStructure ? <div className="flex items-center gap-1"><select value={draft.sectionId} onChange={(event: ChangeEvent<HTMLSelectElement>) => setDraftItems((previous) => ({ ...previous, [item.comic.id]: { ...draft, sectionId: event.target.value } }))} className="h-8 max-w-32 rounded-lg bg-background px-2 text-xs"><option value="">未分季</option>{detail.sections.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}</select><button onClick={() => moveDraft(item.comic.id, -1)} disabled={index === 0} className="rounded-md p-1.5 text-muted disabled:opacity-30"><ChevronUp className="h-4 w-4" /></button><button onClick={() => moveDraft(item.comic.id, 1)} disabled={index === visibleItems.length - 1} className="rounded-md p-1.5 text-muted disabled:opacity-30"><ChevronDown className="h-4 w-4" /></button></div> : <a href={readerURL(item)} className="rounded-xl bg-accent/10 px-3 py-2 text-xs font-medium text-accent">阅读</a>}
+                  <Link href={readerURL(item)} className="relative h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-background"><img src={item.comic.coverUrl} alt={item.comic.title} className="h-full w-full object-cover" /><div className="absolute inset-x-0 bottom-0 h-1 bg-black/35"><div className="h-full bg-accent" style={{ width: `${progress}%` }} /></div></Link>
+                  <Link href={readerURL(item)} className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-foreground">{item.displayLabel || item.comic.title}</p><p className="mt-1 text-xs text-muted">{item.comic.pageCount || 0} 页 · {formatFileSize(item.comic.fileSize || 0)} · {finished ? "已读" : progress > 0 ? `阅读至 ${Math.round(progress)}%` : "未读"}</p></Link>
+                  {manageStructure ? <div className="flex items-center gap-1"><select value={draft.sectionId} onChange={(event: ChangeEvent<HTMLSelectElement>) => setDraftItems((previous) => ({ ...previous, [item.comic.id]: { ...draft, sectionId: event.target.value } }))} className="h-8 max-w-32 rounded-lg bg-background px-2 text-xs"><option value="">未分季</option>{detail.sections.map((section) => <option key={section.id} value={section.id}>{section.title}</option>)}</select><button onClick={() => moveDraft(item.comic.id, -1)} disabled={index === 0} className="rounded-md p-1.5 text-muted disabled:opacity-30"><ChevronUp className="h-4 w-4" /></button><button onClick={() => moveDraft(item.comic.id, 1)} disabled={index === visibleItems.length - 1} className="rounded-md p-1.5 text-muted disabled:opacity-30"><ChevronDown className="h-4 w-4" /></button></div> : <Link href={readerURL(item)} className="rounded-xl bg-accent/10 px-3 py-2 text-xs font-medium text-accent">阅读</Link>}
                 </div>
               );
             })}

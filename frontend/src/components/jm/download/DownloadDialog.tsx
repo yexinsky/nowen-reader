@@ -103,28 +103,36 @@ export function JmDownloadDialog({
     [chapters]
   );
 
-  // 打开时重置状态:目录取默认项,章节默认全选(有 pids 则只选 pids)
+  // 打开时重置状态,关闭时作废在途批量请求
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      reqRef.current.cancelled = true;
+      return;
+    }
     reqRef.current.cancelled = false;
     setError(null);
     setDone(null);
     setBusy(false);
     setConflict(null);
-    setDestDir((prev) => prev || defaultDir?.path || "");
+    setDestDir((prev) => (prev && dirs.some((d) => d.path === prev && d.canManage) ? prev : defaultDir?.path || ""));
     if (episodeList.length > 0) {
       if (pids && pids.length > 0) setSelected(new Set(pids));
       else setSelected(new Set(episodeList.map((ep) => ep.pid)));
     } else {
       setSelected(new Set());
     }
-  }, [open, defaultDir?.path, episodeList, pids, reqRef]);
+  }, [open, defaultDir?.path, dirs, episodeList, pids, reqRef]);
 
   // 默认目录后到时补齐
   useEffect(() => {
     if (!open || destDir) return;
     if (defaultDir?.path) setDestDir(defaultDir.path);
   }, [open, destDir, defaultDir?.path]);
+
+  // 切换目录时清除旧冲突提示
+  useEffect(() => {
+    if (open) setConflict(null);
+  }, [open, destDir]);
 
   // 预检:当前目录里是否已有该作品的归档(批量模式不预检,交由后端逐个判重)
   const checkAid = isBatch ? "" : (batch?.[0]?.aid ?? aid ?? "");
@@ -203,13 +211,16 @@ export function JmDownloadDialog({
         setDone({ count: created.length, zipNames: created });
       } catch (err) {
         if (reqRef.current.cancelled) return;
-        // 409 = 目标目录已有同名归档:转为「覆盖确认」而非普通错误,
-        // 批量模式命中时后端在首个冲突处中止,已创建的任务照常保留。
+        // 409 = 目标目录已有同名归档:转为「覆盖确认」而非跳成功页,
+        // 避免批量下载中途命中 409 时被 done 分支遮盖而静默丢弃后续漫画。
         if (isConflict(err) && isJmApiError(err)) {
           const data = err.data as { path?: unknown } | undefined;
           const path = typeof data?.path === "string" ? data.path : "";
           setConflict({ name: path.split(/[\\/]/).pop() || "同名归档", path });
-          setDone(created.length > 0 ? { count: created.length, zipNames: created } : null);
+          setDone(null);
+          if (created.length > 0) {
+            setError(`前 ${created.length} 部已加入队列，其余因同名归档暂停；点击下方「覆盖并下载」继续`);
+          }
         } else {
           setError(errText(err, "创建下载任务失败"));
         }

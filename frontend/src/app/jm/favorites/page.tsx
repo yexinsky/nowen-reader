@@ -113,9 +113,9 @@ function FavoritesContent() {
 
   const loadPage = useCallback(async (nextFolderId: string, nextPage: number) => {
     const req = ++reqRef.current;
+    setError(null);
     if (nextPage === 1) {
       setLoading(true);
-      setError(null);
     } else {
       setLoadingMore(true);
     }
@@ -136,8 +136,9 @@ function FavoritesContent() {
     }
   }, []);
 
-  // 切换收藏夹 → 重置回第一页
+  // 切换收藏夹 → 重置回第一页并清除上一个收藏夹的撤销条
   useEffect(() => {
+    setUndoable(null);
     loadPage(folderId, 1);
     return () => {
       reqRef.current += 1;

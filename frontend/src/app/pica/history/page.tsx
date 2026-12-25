@@ -151,7 +151,7 @@ function HistoryContent() {
 
                       {/* 主体是 Link;下载按钮在 Link 之外,避免 <button> 嵌在 <a> 里 */}
                       <Link
-                        href={`/pica/reader/${item.id}?ep=${item.order}`}
+                        href={`/pica/reader/${item.id}?ep=${item.order}${item.imageIndex > 1 ? `&page=${item.imageIndex}` : ""}`}
                         className="flex min-w-0 flex-1 items-center gap-3"
                         onClick={(e) => {
                           // 多选模式下点击 = 勾选,不进阅读器
@@ -202,7 +202,7 @@ function HistoryContent() {
               <button
                 type="button"
                 disabled={page <= 1}
-                onClick={() => void load(page - 1)}
+                onClick={() => { void load(page - 1); window.scrollTo(0, 0); }}
                 className="rounded-lg border border-border px-4 py-2 text-sm text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
               >
                 上一页
@@ -211,7 +211,7 @@ function HistoryContent() {
               <button
                 type="button"
                 disabled={!hasNext}
-                onClick={() => void load(page + 1)}
+                onClick={() => { void load(page + 1); window.scrollTo(0, 0); }}
                 className="rounded-lg border border-border px-4 py-2 text-sm text-muted transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
               >
                 下一页

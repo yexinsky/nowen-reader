@@ -243,11 +243,21 @@ export default function DataQAPage() {
 
       {/* Confirm Dialog */}
       {confirmDialog && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-sm">
-          <div className="mx-4 w-full max-w-md rounded-2xl border border-border/40 bg-card p-6 shadow-xl">
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-sm"
+          onClick={() => setConfirmDialog(false)}
+          onKeyDown={(e) => { if (e.key === "Escape") setConfirmDialog(false); }}
+          tabIndex={-1}
+        >
+          <div className="mx-4 w-full max-w-md rounded-2xl border border-border/40 bg-card p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-foreground">{dataQa?.confirmFix ?? "Confirm Fix"}</h3>
             <p className="mt-2 text-sm text-muted">
               {dataQa?.confirmFixMessage ?? "This will modify the database. Affected records will be updated or deleted. This action is idempotent and safe, but please ensure you have a backup."}
+            </p>
+            <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              {filterType
+                ? `本次将修复「${filterType}」类型下的全部可自动修复问题（忽略严重度/搜索框筛选）。`
+                : "本次将修复全库所有可自动修复的问题（忽略严重度/搜索框筛选）。"}
             </p>
             <div className="mt-4 flex justify-end gap-3">
               <button
@@ -488,7 +498,20 @@ export default function DataQAPage() {
 
         {/* Issue list */}
         <div className="space-y-2">
-          {loading && issues.length === 0 ? (
+          {error ? (
+            <div className="surface-card flex flex-col items-center justify-center rounded-xl border border-red-500/30 bg-red-500/5 py-12 text-center">
+              <AlertTriangle className="h-8 w-8 text-red-500" />
+              <div className="mt-2 text-sm font-medium text-red-500">巡检加载失败</div>
+              <div className="mt-1 max-w-md text-xs text-muted">{error}</div>
+              <button
+                onClick={load}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent/90"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重试
+              </button>
+            </div>
+          ) : loading && issues.length === 0 ? (
             <div className="flex items-center justify-center py-12 text-muted">
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               {dataQa?.scanning ?? "Scanning..."}

@@ -449,9 +449,9 @@ function LatestTab() {
 
   const loadPage = useCallback(async (nextPage: number) => {
     const req = ++reqRef.current;
+    setError(null);
     if (nextPage === 1) {
       setLoading(true);
-      setError(null);
     } else {
       setLoadingMore(true);
     }
@@ -539,9 +539,9 @@ function WeeklyTab() {
 
   const loadPage = useCallback(async (nextPage: number) => {
     const req = ++reqRef.current;
+    setError(null);
     if (nextPage === 1) {
       setLoading(true);
-      setError(null);
     } else {
       setLoadingMore(true);
     }
@@ -625,9 +625,9 @@ function SerializationTab() {
   const load = useCallback(
     async (nextDay: JmSerializationDay, nextType: JmSerializationType, nextPage: number) => {
       const req = ++reqRef.current;
+      setError(null);
       if (nextPage === 1) {
         setLoading(true);
-        setError(null);
       } else {
         setLoadingMore(true);
       }

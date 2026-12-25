@@ -144,10 +144,17 @@ export default function ComicDetailPage() {
     return () => { cancelled = true; };
   }, [comicId]);
 
-  // 加载标签来源信息
+  // 加载标签来源信息（标签清空时同步复位，切换 comicId 防过期覆盖）
   useEffect(() => {
-    if (!comicId || !comic?.tags?.length) return;
-    getComicTagsWithSource(comicId).then(setTagsWithSource);
+    if (!comicId || !comic?.tags?.length) {
+      setTagsWithSource([]);
+      return;
+    }
+    let cancelled = false;
+    getComicTagsWithSource(comicId).then((res) => {
+      if (!cancelled) setTagsWithSource(res);
+    });
+    return () => { cancelled = true; };
   }, [comicId, comic?.tags]);
 
   const [newTag, setNewTag] = useState("");
@@ -940,7 +947,8 @@ export default function ComicDetailPage() {
           <button
             onClick={() => {
               if (tagsDirty) setShowUnsavedTagsConfirm(true);
-              else router.back();
+              else if (typeof window !== "undefined" && window.history.length > 1) router.back();
+              else router.push("/books");
             }}
             className="flex h-9 w-9 items-center justify-center rounded-lg border border-border/60 text-muted transition-colors hover:text-foreground"
           >

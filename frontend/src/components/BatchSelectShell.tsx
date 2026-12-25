@@ -48,8 +48,13 @@ export function BatchSelectShell({
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  // 列表变化(翻页/清空/刷新)时丢弃已不在列表中的选择,避免误下已消失的条目
+  // 列表变化(翻页/清空/刷新)时丢弃已不在列表中的选择;列表清空时自动退出多选
   useEffect(() => {
+    if (items.length === 0) {
+      setSelectMode(false);
+      setSelected(new Set());
+      return;
+    }
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       const alive = new Set(items.map((it) => it.id));

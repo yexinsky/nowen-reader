@@ -285,15 +285,36 @@ export default function StatsPage() {
                         </div>
                       )}
                       <div className="flex gap-2 mt-2">
-                        <button onClick={() => { setEditingGoal(g.goal.goalType); setGoalMins(String(g.goal.targetMins)); setGoalBooks(String(g.goal.targetBooks)); }} className="text-[10px] text-muted hover:text-accent transition-colors">
+                        <button onClick={() => { setEditingGoal(g.goal.goalType); setGoalMins(String(g.goal.targetMins)); setGoalBooks(String(g.goal.targetBooks)); }} className="rounded px-2 py-1 text-xs text-muted hover:text-accent transition-colors">
                           <Edit3 className="h-3 w-3 inline" /> 编辑
                         </button>
-                        <button onClick={() => { fetch(apiPath("/api/goals/" + g.goal.goalType), { method: "DELETE" }).then(fetchGoals); }} className="text-[10px] text-muted hover:text-rose-400 transition-colors">
+                        <button
+                          onClick={async () => {
+                            if (!window.confirm(`确定要删除${g.goal.goalType === "daily" ? "每日" : "每周"}阅读目标吗？`)) return;
+                            try {
+                              const res = await fetch(apiPath("/api/goals/" + g.goal.goalType), { method: "DELETE" });
+                              if (res.ok) await fetchGoals();
+                            } catch {}
+                          }}
+                          className="rounded px-2 py-1 text-xs text-muted hover:text-rose-400 transition-colors"
+                        >
                           <Trash2 className="h-3 w-3 inline" /> 删除
                         </button>
                       </div>
                     </div>
                   ))}
+                  {/* 允许在已有 1 个目标时补充添加另一个目标 */}
+                  {["daily", "weekly"]
+                    .filter((type) => !goals.some((g) => g.goal.goalType === type))
+                    .map((type) => (
+                      <button
+                        key={type}
+                        onClick={() => { setEditingGoal(type); setGoalMins(type === "daily" ? "30" : "120"); setGoalBooks(""); }}
+                        className="min-h-10 w-full rounded-lg border border-dashed border-border/50 py-2 text-xs text-muted transition-colors hover:border-accent/40 hover:text-foreground"
+                      >
+                        + {type === "daily" ? "设定每日目标" : "设定每周目标"}
+                      </button>
+                    ))}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -319,7 +340,26 @@ export default function StatsPage() {
                     <span className="text-xs text-muted">本</span>
                   </div>
                   <div className="flex gap-2">
-                    <button onClick={() => { fetch(apiPath("/api/goals"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ goalType: editingGoal, targetMins: parseInt(goalMins) || 0, targetBooks: parseInt(goalBooks) || 0 }) }).then(() => { fetchGoals(); setEditingGoal(null); }); }} className="flex items-center gap-1 rounded-lg bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20 transition-colors">
+                    <button
+                      onClick={async () => {
+                        const mins = Math.max(0, parseInt(goalMins, 10) || 0);
+                        const books = Math.max(0, parseInt(goalBooks, 10) || 0);
+                        if (mins <= 0 && books <= 0) return;
+                        try {
+                          const res = await fetch(apiPath("/api/goals"), {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ goalType: editingGoal, targetMins: mins, targetBooks: books }),
+                          });
+                          if (res.ok) {
+                            await fetchGoals();
+                            setEditingGoal(null);
+                          }
+                        } catch {}
+                      }}
+                      disabled={(parseInt(goalMins, 10) || 0) <= 0 && (parseInt(goalBooks, 10) || 0) <= 0}
+                      className="flex items-center gap-1 rounded-lg bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20 transition-colors disabled:opacity-40"
+                    >
                       <Check className="h-3 w-3" /> 保存
                     </button>
                     <button onClick={() => setEditingGoal(null)} className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-foreground transition-colors">取消</button>

@@ -99,6 +99,15 @@ function ReaderRoute() {
   return <Reader />;
 }
 
+function NovelRoute() {
+  const { id = "" } = useParams();
+  const seriesId = seriesIdFromShelfId(id);
+  if (seriesId) {
+    return <Navigate to={`/series/${seriesId}`} replace />;
+  }
+  return <NovelReader />;
+}
+
 /** 只替换和过渡当前路由的内容，外层应用框架保持挂载。 */
 function AnimatedOutlet() {
   const location = useLocation();
@@ -110,7 +119,7 @@ function AnimatedOutlet() {
         </div>
       }
     >
-      <div key={location.pathname} className="animate-page-enter overflow-x-hidden">
+      <div key={location.pathname} className="animate-page-enter overflow-x-clip">
         <Outlet />
       </div>
     </React.Suspense>
@@ -119,7 +128,7 @@ function AnimatedOutlet() {
 
 function ShellRouteLayout() {
   return (
-    <AppShell className="overflow-x-hidden">
+    <AppShell className="overflow-x-clip">
       <AnimatedOutlet />
     </AppShell>
   );
@@ -159,7 +168,7 @@ function AppRoutes() {
       <Route element={<AnimatedOutlet />}>
         <Route path="comic/:id" element={<ComicDetailRoute />} />
         <Route path="reader/:id" element={<ReaderRoute />} />
-        <Route path="novel/:id" element={<NovelReader />} />
+        <Route path="novel/:id" element={<NovelRoute />} />
         <Route path="series/:id" element={<SeriesDetail />} />
         <Route path="group/:id" element={<GroupDetail />} />
         <Route path="dev/book-flip" element={<BookFlipDevPage />} />

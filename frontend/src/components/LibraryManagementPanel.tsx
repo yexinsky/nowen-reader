@@ -63,13 +63,15 @@ function StatusChip({ status }: { status: NormalizedStatus }) {
 function VaultCardShell({ active, disabled, className = "", children }: { active?: boolean; disabled?: boolean; className?: string; children: React.ReactNode }) {
   return (
     <div
-      className={`group relative overflow-hidden rounded-[22px] border bg-card/80 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-lg ${
+      className={`group relative overflow-visible rounded-[22px] border bg-card/80 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-lg ${
         active
           ? "border-accent/50 ring-1 ring-accent/20"
           : "border-border/70"
       } ${disabled ? "opacity-70" : ""} ${className}`}
     >
-      <div className="pointer-events-none absolute inset-x-10 -top-24 h-44 rounded-full bg-accent/10 blur-3xl opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
+      <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-[22px]">
+        <div className="absolute inset-x-10 -top-24 h-44 rounded-full bg-accent/10 blur-3xl opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
+      </div>
       {children}
     </div>
   );
@@ -317,7 +319,7 @@ export function LibraryManagementPanel() {
     setEditRootPaths(lib.rootPaths && lib.rootPaths.length > 0 ? lib.rootPaths : [lib.rootPath]);
     setEditScanEnabled(lib.scanEnabled);
     setEditDefaultAccess(lib.defaultAccess || "private");
-    setEditScanEnabledState(lib.scanEnabled);
+    setEditScanEnabledState(lib.enabled);
   };
 
   const cancelEdit = () => {
@@ -720,6 +722,7 @@ export function LibraryManagementPanel() {
             const statuses = getStatuses(lib);
             return (
               <VaultCardShell key={lib.id} active={editingId === lib.id} disabled={!lib.enabled} className={useTypePalette(lib.type).glow}>
+                {editingId !== lib.id && (
                 <MoreMenu>
                   <button
                     type="button"
@@ -734,23 +737,40 @@ export function LibraryManagementPanel() {
                   {openMenuId === lib.id && (
                     <div className="absolute right-0 top-11 z-30 w-48 overflow-hidden rounded-xl border border-border bg-card p-1 shadow-xl">
                       <button
-                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-muted hover:bg-card-hover hover:text-foreground"
+                        disabled={scanningId === lib.id}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-muted hover:bg-card-hover hover:text-foreground disabled:opacity-50"
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenMenuId(null);
                           handleScan(lib.id);
                         }}
                       >
-                        <ScanLine className="h-4 w-4" /> 立即扫描
+                        <ScanLine className="h-4 w-4" /> {scanningId === lib.id ? "扫描中..." : "立即扫描"}
                       </button>
                       <button
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-muted hover:bg-card-hover hover:text-foreground"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.stopPropagation();
                           setOpenMenuId(null);
                           const paths = lib.rootPaths && lib.rootPaths.length > 0 ? lib.rootPaths : [lib.rootPath];
-                          navigator.clipboard.writeText(paths.join("\n"));
-                          showMessage("已复制书库路径");
+                          const text = paths.join("\n");
+                          try {
+                            if (navigator.clipboard?.writeText) {
+                              await navigator.clipboard.writeText(text);
+                            } else {
+                              const ta = document.createElement("textarea");
+                              ta.value = text;
+                              ta.style.position = "fixed";
+                              ta.style.opacity = "0";
+                              document.body.appendChild(ta);
+                              ta.select();
+                              document.execCommand("copy");
+                              document.body.removeChild(ta);
+                            }
+                            showMessage("已复制书库路径");
+                          } catch {
+                            showMessage("复制失败，请手动复制", true);
+                          }
                         }}
                       >
                         <Copy className="h-4 w-4" /> 复制路径
@@ -790,6 +810,7 @@ export function LibraryManagementPanel() {
                     </div>
                   )}
                 </MoreMenu>
+                )}
 
                 {editingId === lib.id ? (
                   <div className="p-5 sm:p-6">

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { PicaCommentPanel } from "@/components/pica/CommentPanel";
 import { PicaComicGrid } from "@/components/pica/ComicGrid";
+import { PicaGate } from "@/components/pica/PicaGate";
 import { PicaDownloadButton } from "@/components/pica/download/DownloadButton";
 import { resolvePicaUrl } from "@/lib/pica/config";
 import {
@@ -45,7 +46,11 @@ function formatCount(n: number): string {
 }
 
 export default function PicaComicDetailPage() {
-  return <DetailContent />;
+  return (
+    <PicaGate>
+      <DetailContent />
+    </PicaGate>
+  );
 }
 
 function DetailContent() {
@@ -73,16 +78,29 @@ function DetailContent() {
     setError(null);
     Promise.all([
       picaComicDetail(id),
-      picaEps(id, 1).catch(() => null),
+      (async () => {
+        const first = await picaEps(id, 1);
+        const all = [...(first?.list ?? [])];
+        let hasNext = !!first?.hasNext;
+        let p = 2;
+        while (hasNext && p <= 20) {
+          const next = await picaEps(id, p).catch(() => null);
+          if (!next?.list?.length) break;
+          all.push(...next.list);
+          hasNext = !!next.hasNext;
+          p += 1;
+        }
+        return all;
+      })().catch(() => [] as PicaEpisode[]),
       picaRecommendation(id).catch(() => ({ list: [] as PicaComicItem[] })),
     ])
-      .then(([d, eps, rec]) => {
+      .then(([d, epsList, rec]) => {
         if (cancelled) return;
         setDetail(d);
         setLiked(d.liked);
         setLikes(d.likes);
         setFaved(d.isFavourite);
-        setEpisodes(eps?.list ?? []);
+        setEpisodes(epsList);
         setRecs(rec.list ?? []);
         setLoading(false);
       })

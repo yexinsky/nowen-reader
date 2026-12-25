@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 import { CheckSquare, Download, Square, X } from "lucide-react";
 import type { JmComicItem } from "@/lib/jm/types";
 import { JmDownloadDialog, type JmDownloadBatchItem } from "@/components/jm/download/DownloadDialog";
+import { JmDownloadTasksPanel } from "@/components/jm/download/DownloadTasks";
 import { BatchActionBar, BatchActionBarSpacer } from "@/components/BatchActionBar";
 
 interface BatchSelectionValue {
@@ -42,9 +43,15 @@ export function JmBatchSelectionProvider({
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
 
-  // 列表变化(翻页/筛选/切换 Tab)时丢弃已不在列表中的选择,避免误下
+  // 列表变化(翻页/筛选/切换 Tab)时丢弃已不在列表中的选择;列表清空时自动退出多选
   useEffect(() => {
+    if (comics.length === 0) {
+      setSelectMode(false);
+      setSelected(new Set());
+      return;
+    }
     setSelected((prev) => {
       if (prev.size === 0) return prev;
       const alive = new Set(comics.map((c) => c.aid));
@@ -145,7 +152,9 @@ export function JmBatchSelectionProvider({
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         batch={selectedComics}
+        onOpenTasks={() => setTasksOpen(true)}
       />
+      <JmDownloadTasksPanel open={tasksOpen} onClose={() => setTasksOpen(false)} />
     </BatchSelectionContext.Provider>
   );
 }

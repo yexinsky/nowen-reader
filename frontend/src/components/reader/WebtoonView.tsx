@@ -244,14 +244,16 @@ export default function WebtoonView({
       }
       return;
     }
-    // Single-finger pan (only when zoomed in and not pinching)
+    // Single-finger pan (only when zoomed in and not pinching), clamped within bounds
     if (e.touches.length === 1 && panStartRef.current && scale > 1 && !isPinchingRef.current) {
       const dx = e.touches[0].clientX - panStartRef.current.x;
       const dy = e.touches[0].clientY - panStartRef.current.y;
       isPanningRef.current = true;
+      const maxOffset = Math.max(0, (window.innerWidth * (scale - 1)) / 2 + 80);
+      const clamp = (v: number) => Math.max(-maxOffset, Math.min(maxOffset, v));
       setTranslate({
-        x: panStartRef.current.tx + dx,
-        y: panStartRef.current.ty + dy,
+        x: clamp(panStartRef.current.tx + dx),
+        y: clamp(panStartRef.current.ty + dy),
       });
     }
   }, [scale]);
@@ -281,7 +283,6 @@ export default function WebtoonView({
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     // Ignore clicks that follow a pan or pinch gesture
     if (isPanningRef.current || touchHandledRef.current) return;
-    if (scale > 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const width = rect.width;

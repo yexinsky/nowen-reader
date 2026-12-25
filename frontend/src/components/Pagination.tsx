@@ -42,6 +42,12 @@ export function Pagination({
     return pages;
   }, [currentPage, totalPages]);
 
+  const goTo = (page: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, page));
+    onPageChange(clamped);
+    if (typeof window !== "undefined") window.scrollTo(0, 0);
+  };
+
   if (totalPages <= 1 && totalItems <= PAGE_SIZE_OPTIONS[0]) return null;
 
   return (
@@ -66,10 +72,10 @@ export function Pagination({
       </div>
 
       {/* Right: page navigation */}
-      <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-center gap-1">
         {/* First page */}
         <button
-          onClick={() => onPageChange(1)}
+          onClick={() => goTo(1)}
           disabled={currentPage === 1}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
           title={t.home?.firstPage || "首页"}
@@ -78,7 +84,7 @@ export function Pagination({
         </button>
         {/* Prev page */}
         <button
-          onClick={() => onPageChange(currentPage - 1)}
+          onClick={() => goTo(currentPage - 1)}
           disabled={currentPage === 1}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
           title={t.home?.prevPage || "上一页"}
@@ -93,7 +99,7 @@ export function Pagination({
           ) : (
             <button
               key={p}
-              onClick={() => onPageChange(p as number)}
+              onClick={() => goTo(p as number)}
               className={`flex h-7 min-w-[1.75rem] items-center justify-center rounded-lg px-1.5 text-xs font-medium transition-colors tabular-nums ${
                 currentPage === p
                   ? "bg-accent text-white"
@@ -107,7 +113,7 @@ export function Pagination({
 
         {/* Next page */}
         <button
-          onClick={() => onPageChange(currentPage + 1)}
+          onClick={() => goTo(currentPage + 1)}
           disabled={currentPage === totalPages}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
           title={t.home?.nextPage || "下一页"}
@@ -116,7 +122,7 @@ export function Pagination({
         </button>
         {/* Last page */}
         <button
-          onClick={() => onPageChange(totalPages)}
+          onClick={() => goTo(totalPages)}
           disabled={currentPage === totalPages}
           className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground disabled:opacity-30 disabled:pointer-events-none"
           title={t.home?.lastPage || "末页"}
@@ -133,9 +139,9 @@ export function Pagination({
               onChange={(e) => setJumpInput(e.target.value.replace(/\D/g, ""))}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  const p = parseInt(jumpInput);
-                  if (p >= 1 && p <= totalPages) {
-                    onPageChange(p);
+                  const p = parseInt(jumpInput, 10);
+                  if (!Number.isNaN(p) && p >= 1) {
+                    goTo(p);
                     setJumpInput("");
                   }
                 }
@@ -145,9 +151,9 @@ export function Pagination({
             />
             <button
               onClick={() => {
-                const p = parseInt(jumpInput);
-                if (p >= 1 && p <= totalPages) {
-                  onPageChange(p);
+                const p = parseInt(jumpInput, 10);
+                if (!Number.isNaN(p) && p >= 1) {
+                  goTo(p);
                   setJumpInput("");
                 }
               }}

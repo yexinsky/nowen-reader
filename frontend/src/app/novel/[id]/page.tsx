@@ -113,7 +113,11 @@ export default function NovelReaderPage() {
   });
   const handleBack = useCallback(async () => {
     await finishReadingActivity();
-    router.back();
+    if (typeof window !== "undefined" && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push("/books");
+    }
   }, [finishReadingActivity, router]);
 
   // Restore reading progress when comic detail loads
@@ -128,22 +132,24 @@ export default function NovelReaderPage() {
     }
   }, [comicDetail, comicId, totalChapters]);
 
-  // 获取当前章节文本（用于 AI Chat 上下文）
+  // 获取当前章节文本（用于 AI Chat 上下文，带 AbortController 防切章竞态）
   useEffect(() => {
     if (totalChapters === 0) return;
     const chapter = apiChapters[currentPage];
     if (!chapter) return;
 
-    fetch(apiPath(`/api/comics/${comicId}/chapter/${currentPage}`))
+    const controller = new AbortController();
+    fetch(apiPath(`/api/comics/${comicId}/chapter/${currentPage}`), { signal: controller.signal })
       .then((res) => res.ok ? res.json() : null)
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data?.content) {
-          // 简单 strip HTML tags
           const text = data.content.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
           setCurrentChapterText(text.length > 3000 ? text.slice(0, 3000) : text);
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [currentPage, totalChapters, comicId, apiChapters]);
 
   // 监听 TTS 和自动翻页状态变化（从 TextReaderView 同步到工具栏）
@@ -176,21 +182,41 @@ export default function NovelReaderPage() {
   // Keyboard navigation (Escape, F, I)
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
-      if (showInfoPanel) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
 
       if (e.key === "Escape") {
-        if (isFullscreen) {
+        if (showInfoPanel) {
+          setShowInfoPanel(false);
+        } else if (showTOC) {
+          setShowTOC(false);
+        } else if (showSettingsPanel) {
+          setShowSettingsPanel(false);
+        } else if (isFullscreen) {
           document.exitFullscreen?.();
         } else {
           void handleBack();
         }
-      } else if (e.key === "f") {
+        return;
+      }
+
+      if (showInfoPanel || showTOC || showSettingsPanel) return;
+
+      if (e.key === "f") {
         toggleFullscreen();
       } else if (e.key === "i") {
         setShowInfoPanel((v) => !v);
       }
     },
-    [handleBack, isFullscreen, showInfoPanel]
+    [handleBack, isFullscreen, showInfoPanel, showTOC, showSettingsPanel]
   );
 
   useEffect(() => {
@@ -216,29 +242,6 @@ export default function NovelReaderPage() {
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
-
-  // 移动端手势返回支持：push 一个虚拟 history state，popstate 时导航回书库
-  useEffect(() => {
-    // 仅在没有自定义 state 时 push
-    if (!window.history.state?.novelReader) {
-      window.history.pushState({ novelReader: true }, "");
-    }
-    const handlePopState = (e: PopStateEvent) => {
-      // 如果有面板打开，先关闭面板而不是返回
-      if (showTOC || showSettingsPanel || showInfoPanel) {
-        // 重新 push state 以保持历史栈
-        window.history.pushState({ novelReader: true }, "");
-        setShowTOC(false);
-        setShowSettingsPanel(false);
-        setShowInfoPanel(false);
-        return;
-      }
-      // 否则返回上一页
-      void handleBack();
-    };
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, [handleBack, showTOC, showSettingsPanel, showInfoPanel]);
 
   const handleTapCenter = useCallback(() => {
     setToolbarVisible((v) => !v);
@@ -291,7 +294,7 @@ export default function NovelReaderPage() {
   // Loading state
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-black relative overflow-hidden">
+      <div className="flex h-dvh items-center justify-center bg-black relative overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(59,130,246,0.04)_0%,transparent_70%)] pointer-events-none" />
         <div className="flex flex-col items-center gap-5">
           <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/10 border-t-accent" />
@@ -308,7 +311,7 @@ export default function NovelReaderPage() {
 
   if (apiError) {
     return (
-      <div className="flex h-screen items-center justify-center bg-black text-white relative overflow-hidden">
+      <div className="flex h-dvh items-center justify-center bg-black text-white relative overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(239,68,68,0.04)_0%,transparent_70%)] pointer-events-none" />
         <div className="mx-4 max-w-sm rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/[0.08] shadow-2xl shadow-black/60 p-8 text-center">
           <div className="text-4xl mb-4">⚠️</div>
@@ -322,7 +325,13 @@ export default function NovelReaderPage() {
               {t.reader.retry || "重试"}
             </button>
             <button
-              onClick={() => router.push("/")}
+              onClick={() => {
+                if (typeof window !== "undefined" && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push("/books");
+                }
+              }}
               className="rounded-xl bg-white/[0.06] border border-white/[0.08] px-5 py-2.5 text-sm text-white/70 hover:text-white hover:bg-white/[0.10] transition-all duration-150 motion-button active:scale-[0.96]"
             >
               {t.reader.backToShelf}
@@ -336,13 +345,19 @@ export default function NovelReaderPage() {
   // No chapters found
   if (totalChapters === 0) {
     return (
-      <div className="flex h-screen items-center justify-center bg-black text-white relative overflow-hidden">
+      <div className="flex h-dvh items-center justify-center bg-black text-white relative overflow-hidden">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,0.02)_0%,transparent_70%)] pointer-events-none" />
         <div className="mx-4 max-w-sm rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/[0.08] shadow-2xl shadow-black/60 p-8 text-center">
           <div className="text-4xl mb-4">📖</div>
           <p className="text-lg font-medium">{t.reader.comicNotFound}</p>
           <button
-            onClick={() => router.push("/")}
+            onClick={() => {
+                if (typeof window !== "undefined" && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push("/books");
+                }
+              }}
             className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-medium text-white shadow-lg shadow-accent/25 transition-all duration-150 motion-button active:scale-[0.96]"
           >
             {t.reader.backToShelf}
@@ -353,7 +368,7 @@ export default function NovelReaderPage() {
   }
 
   return (
-    <div className="relative h-screen w-full overflow-hidden">
+    <div className="relative h-dvh w-full overflow-hidden">
       {/* Text Reader View */}
       <TextReaderView
         chapters={apiChapters}

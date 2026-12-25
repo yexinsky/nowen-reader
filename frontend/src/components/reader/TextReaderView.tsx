@@ -300,35 +300,41 @@ export default function TextReaderView({
   const searchAbortRef = useRef<AbortController | null>(null);
   const [searchProgress, setSearchProgress] = useState(0);
 
-  // Load chapter content
+  // Load chapter content (with AbortController to prevent stale chapter overwrite)
   useEffect(() => {
     if (!chapters[currentPage]) return;
 
     const url = chapters[currentPage].url;
+    const controller = new AbortController();
     setLoading(true);
     chapterLoadedRef.current = false;
 
-    fetch(apiPath(url))
+    fetch(apiPath(url), { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error("Failed to load chapter");
         return res.json();
       })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setContent(data.content || "");
         setChapterTitle(data.title || chapters[currentPage].title || "");
-        // Detect if content is HTML (from EPUB)
         const mime = data.mimeType || "";
         setIsHTML(mime.includes("html"));
         chapterLoadedRef.current = true;
       })
       .catch(() => {
+        if (controller.signal.aborted) return;
         setContent(t.reader.loadError);
         setIsHTML(false);
         chapterLoadedRef.current = true;
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
+
+    return () => controller.abort();
   }, [currentPage, chapters]);
 
   // Scroll to top on chapter change + reset swipe page + reset TTS state
@@ -1198,6 +1204,16 @@ export default function TextReaderView({
   // Keyboard shortcuts for chapter navigation
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
       if (showTOC || showSettings || showSearch || bookmarkEditor) return;
 
       if (e.key === "ArrowLeft" || e.key === "a") {
@@ -1481,10 +1497,8 @@ export default function TextReaderView({
             const moved = Math.abs(dx) > 10 || Math.abs(dy) > 10;
 
             if (moved) {
-              // 有明显滑动，阻止后续 onClick 触发
-              // scrollTouchStartRef 保持非 null，onClick 会检查并 return
-              // 延迟清除，确保 onClick 能读到
-              setTimeout(() => { scrollTouchStartRef.current = null; }, 50);
+              // 有明显滑动，阻止后续 onClick 触发（350ms 覆盖移动端合成 click 延迟）
+              setTimeout(() => { scrollTouchStartRef.current = null; }, 350);
             } else {
               // 纯点击，清空 ref，让 onClick 正常处理
               scrollTouchStartRef.current = null;

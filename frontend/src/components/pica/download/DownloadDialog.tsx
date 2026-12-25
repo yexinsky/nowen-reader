@@ -93,27 +93,34 @@ export function PicaDownloadDialog({
     [episodes]
   );
 
-  // 打开时重置状态:目录取默认项,章节默认全选(有 orders 则只选 orders)
+  // 打开时重置状态,关闭时作废在途批量请求
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      reqRef.current.cancelled = true;
+      return;
+    }
     reqRef.current.cancelled = false;
     setError(null);
     setDone(null);
     setBusy(false);
     setConflict(null);
-    setDestDir((prev) => prev || defaultDir?.path || "");
+    setDestDir((prev) => (prev && dirs.some((d) => d.path === prev && d.canManage) ? prev : defaultDir?.path || ""));
     if (episodeList.length > 0) {
       if (orders && orders.length > 0) setSelected(new Set(orders));
       else setSelected(new Set(episodeList.map((ep) => ep.order)));
     } else {
       setSelected(new Set());
     }
-  }, [open, defaultDir?.path, episodeList, orders, reqRef]);
+  }, [open, defaultDir?.path, dirs, episodeList, orders, reqRef]);
 
   useEffect(() => {
     if (!open || destDir) return;
     if (defaultDir?.path) setDestDir(defaultDir.path);
   }, [open, destDir, defaultDir?.path]);
+
+  useEffect(() => {
+    if (open) setConflict(null);
+  }, [open, destDir]);
 
   // 预检:当前目录里是否已有该作品的归档(批量模式不预检,交由后端逐个判重)
   const checkBookID = isBatch ? "" : bookId ?? "";
@@ -190,12 +197,15 @@ export function PicaDownloadDialog({
         setDone({ count });
       } catch (err) {
         if (reqRef.current.cancelled) return;
-        // 409 = 目标目录已有同名归档:转为「覆盖确认」而非普通错误
+        // 409 = 目标目录已有同名归档:转为「覆盖确认」而非跳成功页
         if (isConflict(err) && isPicaApiError(err)) {
           const data = err.data as { path?: unknown } | undefined;
           const path = typeof data?.path === "string" ? data.path : "";
           setConflict({ name: path.split(/[\\/]/).pop() || "同名归档", path });
-          setDone(count > 0 ? { count } : null);
+          setDone(null);
+          if (count > 0) {
+            setError(`前 ${count} 部已加入队列，其余因同名归档暂停；点击下方「覆盖并下载」继续`);
+          }
         } else {
           setError(errText(err, "创建下载任务失败"));
         }

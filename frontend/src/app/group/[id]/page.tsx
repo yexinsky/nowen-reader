@@ -457,15 +457,24 @@ export default function GroupDetailPage() {
     try {
       const reader = new FileReader();
       reader.onload = async () => {
-        const dataUrl = reader.result as string;
-        const ok = await updateGroupMetadata(group.id, { coverUrl: dataUrl });
-        if (ok) {
-          setGroup((prev) => prev ? { ...prev, coverUrl: dataUrl } : prev);
-          setShowCoverMenu(false);
-          toast.success("封面已更新");
-        } else {
+        try {
+          const dataUrl = reader.result as string;
+          const ok = await updateGroupMetadata(group.id, { coverUrl: dataUrl });
+          if (ok) {
+            setGroup((prev) => prev ? { ...prev, coverUrl: dataUrl } : prev);
+            setShowCoverMenu(false);
+            toast.success("封面已更新");
+          } else {
+            toast.error("封面更新失败");
+          }
+        } catch {
           toast.error("封面更新失败");
+        } finally {
+          setCoverLoading(false);
         }
+      };
+      reader.onerror = () => {
+        toast.error("读取图片文件失败");
         setCoverLoading(false);
       };
       reader.readAsDataURL(file);
@@ -484,9 +493,12 @@ export default function GroupDetailPage() {
     try {
       const ok = await updateGroupMetadata(group.id, { coverUrl: "" });
       if (ok) {
-        // 重置后使用首卷封面
+        // 重置后使用首卷或首个系列封面
         const firstComic = group.comics[0];
-        const fallbackCover = firstComic ? apiPath(`/api/comics/${firstComic.id}/thumbnail`) : "";
+        const firstSeries = group.seriesList?.[0];
+        const fallbackCover = firstComic
+          ? apiPath(`/api/comics/${firstComic.id}/thumbnail`)
+          : firstSeries?.coverUrl || "";
         setGroup((prev) => prev ? { ...prev, coverUrl: fallbackCover } : prev);
         setShowCoverMenu(false);
         toast.success("已恢复默认封面");
@@ -501,22 +513,34 @@ export default function GroupDetailPage() {
   // 保存编辑
   const handleSaveName = useCallback(async () => {
     if (!group || !editName.trim()) return;
-    const ok = await updateGroup(group.id, editName.trim(), group.coverUrl);
-    if (ok) {
-      setGroup((prev) => (prev ? { ...prev, name: editName.trim() } : prev));
-      setEditMode(false);
-      toast.success(t.common.save);
+    try {
+      const ok = await updateGroup(group.id, editName.trim(), group.coverUrl);
+      if (ok) {
+        setGroup((prev) => (prev ? { ...prev, name: editName.trim() } : prev));
+        setEditMode(false);
+        toast.success(t.common.save);
+      } else {
+        toast.error("保存失败");
+      }
+    } catch {
+      toast.error("保存失败");
     }
   }, [group, editName, toast, t]);
 
   // 删除系列
   const handleDelete = useCallback(async () => {
     if (!group) return;
-    const ok = await deleteGroup(group.id);
-    if (ok) {
-      router.push("/");
+    try {
+      const ok = await deleteGroup(group.id);
+      if (ok) {
+        router.push("/collections");
+      } else {
+        toast.error("删除失败");
+      }
+    } catch {
+      toast.error("删除失败");
     }
-  }, [group, router]);
+  }, [group, router, toast]);
 
   // 移除漫画（需二次确认）
   const handleRemoveComic = useCallback(
@@ -759,10 +783,15 @@ export default function GroupDetailPage() {
   const totalReadTime = readingUnits.reduce((sum, comic) => sum + comic.totalReadTime, 0);
   const totalSize = readingUnits.reduce((sum, comic) => sum + comic.fileSize, 0);
 
-  // 查找继续阅读的卷
-  const continueVolume = readingUnits.find(
-    (c) => !!c.lastReadAt && !isStoredReadingFinished(c.lastReadPage, c.pageCount, c.lastReadAt, c.readingStatus)
-  );
+  // 查找继续阅读的卷（无阅读记录时回退首本未读卷，确保始终有开始阅读入口）
+  const continueVolume =
+    readingUnits.find(
+      (c) => !!c.lastReadAt && !isStoredReadingFinished(c.lastReadPage, c.pageCount, c.lastReadAt, c.readingStatus)
+    ) ||
+    readingUnits.find(
+      (c) => !isStoredReadingFinished(c.lastReadPage, c.pageCount, c.lastReadAt, c.readingStatus)
+    ) ||
+    readingUnits[0];
 
   if (loading) {
     return (
@@ -777,11 +806,11 @@ export default function GroupDetailPage() {
       <div className="flex min-h-screen flex-col items-center justify-center bg-background">
         <p className="mb-4 text-muted">{t.comicDetail?.comicNotFound || "系列不存在"}</p>
         <Link
-          href="/"
+          href="/collections"
           className="flex items-center gap-2 text-accent hover:underline"
         >
           <ArrowLeft className="h-4 w-4" />
-          {t.comicGroup?.backToLibrary || "返回书库"}
+          {t.comicGroup?.backToLibrary || "返回合集"}
         </Link>
       </div>
     );
@@ -792,14 +821,14 @@ export default function GroupDetailPage() {
   const allowGroupMemberSync = directorySeriesCount === 0;
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-background pb-[calc(4rem+env(safe-area-inset-bottom,0px))] sm:pb-8">
       {/* Header */}
       <div className="sticky top-0 z-30 border-b border-border/30 bg-background/95 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1200px] items-center gap-3 px-4 py-3">
           <button
             onClick={() => {
-              // 直接返回首页，避免 back() 可能回到阅读页面导致循环
-              router.push("/");
+              // 直接返回合集列表，避免 back() 回到阅读页面导致循环
+              router.push("/collections");
             }}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground"
           >
@@ -1118,7 +1147,7 @@ export default function GroupDetailPage() {
                           <button
                             onClick={() => handleRemoveGroupTag(tag.name)}
                             disabled={tagSaving}
-                            className="ml-0.5 rounded-full p-0.5 opacity-0 transition-all group-hover:opacity-100 hover:bg-white/10"
+                            className="ml-0.5 rounded-full p-0.5 opacity-80 sm:opacity-0 transition-all sm:group-hover:opacity-100 hover:bg-white/10"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -1298,7 +1327,7 @@ export default function GroupDetailPage() {
                           <button
                             onClick={() => handleToggleCategory(cat.slug)}
                             disabled={categorySaving}
-                            className="ml-0.5 rounded-full p-0.5 opacity-0 transition-all group-hover:opacity-100 hover:bg-white/10"
+                            className="ml-0.5 rounded-full p-0.5 opacity-80 sm:opacity-0 transition-all sm:group-hover:opacity-100 hover:bg-white/10"
                           >
                             <X className="h-3 w-3" />
                           </button>

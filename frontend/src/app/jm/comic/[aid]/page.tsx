@@ -654,67 +654,66 @@ function DetailBody({
                     );
                   })}
                 </div>
-                {/* 统一操作条(标签/作者共用):搜索(最近点选的一个,按其类型)/ 批量收藏切换 / 清空 */}
-                {selectedItems.length > 0 && (() => {
-                  const last = selectedItems[selectedItems.length - 1];
-                  const lastSaved = (last.type === "author" ? savedAuthors : savedTags).has(last.value);
-                  const toAddCount = selectedItems.filter(
-                    (it) => !(it.type === "author" ? savedAuthors : savedTags).has(it.value)
-                  ).length;
-                  const allSaved = toAddCount === 0;
-                  return (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] text-muted">
-                      已选 {selectedItems.length} 项
-                      {selectedItems.some((it) => it.type === "author") ? "(含作者)" : ""}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onQuickSearch}
-                      title={`搜索最近选中的${last.type === "author" ? "作者" : "标签"}「${last.value}」`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
-                    >
-                      <Search className="h-3.5 w-3.5" />
-                      搜索
-                    </button>
-                    <button
-                      type="button"
-                      disabled={tagBusy}
-                      onClick={onFavoriteBatch}
-                      title={
-                        allSaved
-                          ? `移除选中的 ${selectedItems.length} 个已收藏项`
-                          : `收藏选中的 ${toAddCount} 个未收藏项`
-                      }
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
-                        allSaved
-                          ? "border-accent/50 text-accent"
-                          : "border-border bg-background text-muted hover:border-accent/50 hover:text-foreground"
-                      }`}
-                    >
-                      {tagBusy ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Star className="h-3.5 w-3.5" fill={allSaved ? "currentColor" : "none"} />
-                      )}
-                      {allSaved ? "取消收藏" : `收藏${toAddCount > 1 ? ` ${toAddCount} 个` : ""}`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onClearItems}
-                      disabled={tagBusy}
-                      title="清空选择(标签与作者)"
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-60"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      清空
-                    </button>
-                    {tagError && <span className="text-[11px] text-red-400">{tagError}</span>}
-                  </div>
-                  );
-                })()}
               </div>
             )}
+            {/* 统一操作条(标签/作者共用,独立于 detail.tags 渲染避免仅选中作者时看不到操作条) */}
+            {selectedItems.length > 0 && (() => {
+              const last = selectedItems[selectedItems.length - 1];
+              const toAddCount = selectedItems.filter(
+                (it) => !(it.type === "author" ? savedAuthors : savedTags).has(it.value)
+              ).length;
+              const allSaved = toAddCount === 0;
+              return (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-muted">
+                  已选 {selectedItems.length} 项
+                  {selectedItems.some((it) => it.type === "author") ? "(含作者)" : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={onQuickSearch}
+                  title={`搜索最近选中的${last.type === "author" ? "作者" : "标签"}「${last.value}」`}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  搜索
+                </button>
+                <button
+                  type="button"
+                  disabled={tagBusy}
+                  onClick={onFavoriteBatch}
+                  title={
+                    allSaved
+                      ? `移除选中的 ${selectedItems.length} 个已收藏项`
+                      : `收藏选中的 ${toAddCount} 个未收藏项`
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
+                    allSaved
+                      ? "border-accent/50 text-accent"
+                      : "border-border bg-background text-muted hover:border-accent/50 hover:text-foreground"
+                  }`}
+                >
+                  {tagBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Star className="h-3.5 w-3.5" fill={allSaved ? "currentColor" : "none"} />
+                  )}
+                  {allSaved ? "取消收藏" : `收藏${toAddCount > 1 ? ` ${toAddCount} 个` : ""}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearItems}
+                  disabled={tagBusy}
+                  title="清空选择(标签与作者)"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-muted transition-colors hover:text-foreground disabled:opacity-60"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  清空
+                </button>
+                {tagError && <span className="text-[11px] text-red-400">{tagError}</span>}
+              </div>
+              );
+            })()}
           </div>
         </div>
 
