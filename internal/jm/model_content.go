@@ -212,8 +212,10 @@ func mapWeekCategories(data []byte) (any, error) {
 //     无 series → 单默认章(pid=aid,title=标题,order=1);
 //     响应不含 episodes[].imageCount(与 mock 的差异,契约 #5 差异表 #3)。
 func mapAlbumDetail(data []byte, aid string) (any, error) {
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+	// PHP 上游在漫画不存在/降级节点时常返回裸 [] 或 null；合法 JSON 但非对象按空字典处理，
+	// 下方 name 为空统一映射为 3001(漫画不存在)，而非误报「详情响应解析失败」。
+	raw, err := decodeLooseDict(data)
+	if err != nil {
 		return nil, errUpstream("详情响应解析失败", truncate(string(data), 300))
 	}
 	if fieldStr(raw, "name") == "" {

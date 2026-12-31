@@ -295,6 +295,14 @@ func TestMapAlbumDetailDefaultEpisodeAndNotFound(t *testing.T) {
 	if !ok || apiErr.Code != CodeNotFound {
 		t.Fatalf("name 为空应返回 3001,得到 %v", err)
 	}
+	// PHP 空数组 [] / null → 3001(不误报「详情响应解析失败」)
+	for _, emptyPayload := range [][]byte{[]byte("[]"), []byte("null")} {
+		_, err = mapAlbumDetail(emptyPayload, "126")
+		apiErr, ok := err.(*APIError)
+		if !ok || apiErr.Code != CodeNotFound {
+			t.Fatalf("%s 应返回 3001,得到 %v", string(emptyPayload), err)
+		}
+	}
 }
 
 func TestMapChapterPhotosContract(t *testing.T) {

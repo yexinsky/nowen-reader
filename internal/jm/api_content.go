@@ -310,8 +310,8 @@ func (c *Client) searchByFilter(ctx context.Context, page int, order, slug strin
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, ok := decodeMap(data)
-	if !ok {
+	raw, err := decodeLooseDict(data)
+	if err != nil {
 		return nil, 0, errUpstream("搜索响应解析失败", truncate(string(data), 300))
 	}
 	return bookList(raw["content"]), parseCount(raw["total"]), nil
@@ -344,8 +344,8 @@ func (c *Client) searchByKeyword(ctx context.Context, p SearchParams, order stri
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, ok := decodeMap(data)
-	if !ok {
+	raw, err := decodeLooseDict(data)
+	if err != nil {
 		return nil, 0, errUpstream("搜索响应解析失败", truncate(string(data), 300))
 	}
 	if aid := redirectAidOf(raw); aid != "" {
@@ -368,8 +368,8 @@ func (c *Client) searchBySite(ctx context.Context, keyword string, page int, ord
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, ok := decodeMap(data)
-	if !ok {
+	raw, err := decodeLooseDict(data)
+	if err != nil {
 		return nil, 0, errUpstream("搜索响应解析失败", truncate(string(data), 300))
 	}
 	if aid := redirectAidOf(raw); aid != "" {
