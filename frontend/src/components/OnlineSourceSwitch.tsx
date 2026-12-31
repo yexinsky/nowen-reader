@@ -27,12 +27,12 @@ export function OnlineSourceSwitch({ active }: { active: "jm" | "pica" }) {
     <div
       role="group"
       aria-label="切换在线漫画源"
-      className="inline-flex items-center rounded-lg border border-border/60 bg-card/80 p-0.5 text-xs"
+      className="inline-flex h-8 items-center rounded-lg border border-border/60 bg-card/80 p-0.5 text-xs"
     >
       <Link
         href="/jm"
         aria-current={active === "jm" ? "page" : undefined}
-        className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+        className={`inline-flex h-full items-center justify-center rounded-md px-2.5 font-medium leading-none transition-colors ${
           active === "jm"
             ? "bg-accent text-white"
             : "text-muted hover:text-foreground"
@@ -43,7 +43,7 @@ export function OnlineSourceSwitch({ active }: { active: "jm" | "pica" }) {
       <Link
         href="/pica"
         aria-current={active === "pica" ? "page" : undefined}
-        className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+        className={`inline-flex h-full items-center justify-center rounded-md px-2.5 font-medium leading-none transition-colors ${
           active === "pica"
             ? "bg-accent text-white"
             : "text-muted hover:text-foreground"
