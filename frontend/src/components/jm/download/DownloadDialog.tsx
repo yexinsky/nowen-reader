@@ -44,6 +44,8 @@ export interface JmDownloadDialogProps {
   batch?: JmDownloadBatchItem[];
   /** 「查看任务」回调(缺省关闭对话框) */
   onOpenTasks?: () => void;
+  /** 批量创建成功回调(通知外层退出多选 / 弹 toast 等) */
+  onBatchSuccess?: (count: number) => void;
 }
 
 function errText(err: unknown, fallback: string): string {
@@ -77,6 +79,7 @@ export function JmDownloadDialog({
   pids,
   batch,
   onOpenTasks,
+  onBatchSuccess,
 }: JmDownloadDialogProps) {
   const { dirs, defaultDir } = useJmDownloadCenter();
   const isBatch = !!batch && batch.length > 0;
@@ -209,6 +212,9 @@ export function JmDownloadDialog({
         }
         if (reqRef.current.cancelled) return;
         setDone({ count: created.length, zipNames: created });
+        if (isBatch && created.length > 0) {
+          onBatchSuccess?.(created.length);
+        }
       } catch (err) {
         if (reqRef.current.cancelled) return;
         // 409 = 目标目录已有同名归档:转为「覆盖确认」而非跳成功页,
@@ -228,7 +234,7 @@ export function JmDownloadDialog({
         if (!reqRef.current.cancelled) setBusy(false);
       }
     },
-    [aid, author, batch, busy, destDir, episodeList, isBatch, reqRef, selected, title]
+    [aid, author, batch, busy, destDir, episodeList, isBatch, onBatchSuccess, reqRef, selected, title]
   );
 
   if (!open) return null;

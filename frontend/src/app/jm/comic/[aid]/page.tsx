@@ -94,8 +94,22 @@ function actionErrorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+/** 深链返回兜底:站内有历史则后退,否则替换跳回在线首页 */
+function useSafeBack() {
+  const navigate = useNavigate();
+  return useCallback(() => {
+    const idx = (window.history.state as { idx?: number } | null)?.idx;
+    if (typeof idx === "number" && idx > 0) {
+      navigate(-1);
+    } else {
+      navigate("/jm", { replace: true });
+    }
+  }, [navigate]);
+}
+
 /** 3001 / 空 aid:漫画不存在卡片 */
 function NotFoundCard() {
+  const handleBack = useSafeBack();
   return (
     <div className="flex min-h-[60vh] items-center justify-center px-4">
       <div className="w-full max-w-md rounded-xl border border-border bg-card p-8 text-center">
@@ -106,7 +120,7 @@ function NotFoundCard() {
         <p className="mt-2 text-sm text-muted">该漫画可能已下架,或链接中的 aid 无效。</p>
         <button
           type="button"
-          onClick={() => window.history.back()}
+          onClick={handleBack}
           className="mt-6 inline-flex items-center justify-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-card-hover"
         >
           <ArrowLeft className="h-4 w-4" />
@@ -397,7 +411,7 @@ function DetailContent({ aid }: { aid: string }) {
   return (
     <>
       <DetailHeader title={detail?.title || "漫画详情"} />
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-5 sm:px-6 sm:py-6">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-24 pt-5 sm:px-6 sm:pb-8 sm:pt-6">
         {loading || !detail ? (
           <DetailSkeleton />
         ) : (
@@ -438,12 +452,13 @@ function DetailContent({ aid }: { aid: string }) {
 
 /** 无壳页面自带头部:返回 + 标题(样式对齐 PageHeader) */
 function DetailHeader({ title }: { title: string }) {
+  const handleBack = useSafeBack();
   return (
     <header className="sticky top-0 z-30 border-b border-border/50 bg-background/90 backdrop-blur-xl">
       <div className="mx-auto flex h-14 min-h-14 w-full max-w-5xl items-center gap-2 px-4 sm:px-6">
         <button
           type="button"
-          onClick={() => window.history.back()}
+          onClick={handleBack}
           aria-label="返回"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-foreground"
         >
@@ -535,13 +550,26 @@ function DetailBody({
     [rawEpisodes, epAsc]
   );
 
+  const [tagsExpanded, setTagsExpanded] = useState(false);
+
+  useEffect(() => {
+    setTagsExpanded(false);
+  }, [aid]);
+
+  const hasMoreTagsOnMobile = detail.tags.length > 8;
+  const primaryReadHref = continueInfo
+    ? `/jm/reader/${continueInfo.pid}?page=${continueInfo.imageIndex}`
+    : firstPid
+      ? `/jm/reader/${firstPid}`
+      : "";
+
   return (
     <div>
       {/* 信息卡:封面 + 元数据 + 操作条 */}
       <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
-        <div className="flex flex-col gap-5 sm:flex-row">
+        <div className="flex flex-row gap-3.5 sm:gap-5">
           {/* 封面(resolveJmUrl 服务端代理;NSFW 恒定遮蔽,hover 不解除) */}
-          <div className="aspect-[3/4] w-36 shrink-0 self-center overflow-hidden rounded-lg bg-muted/10 sm:self-start sm:w-44">
+          <div className="aspect-[3/4] w-28 shrink-0 self-start overflow-hidden rounded-lg bg-muted/10 sm:w-44">
             {coverUrl ? (
               <img
                 src={coverUrl}
@@ -556,7 +584,7 @@ function DetailBody({
             )}
           </div>
 
-          {/* 元数据 */}
+          {/* 顶部核心元数据:分类 / 标题 / 作者 / 统计 */}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               {detail.category?.name && (
@@ -570,15 +598,38 @@ function DetailBody({
                 </span>
               )}
             </div>
-            <h2 className="mt-2 text-lg font-semibold leading-snug text-foreground" title={detail.title}>
+            <h2
+              className="mt-1.5 line-clamp-3 text-base font-semibold leading-snug text-foreground sm:mt-2 sm:line-clamp-none sm:text-lg"
+              title={detail.title}
+            >
               {detail.title || "无标题"}
             </h2>
-            <p className="mt-1.5 truncate text-sm text-muted">
+            <p className="mt-1 truncate text-xs text-muted sm:mt-1.5 sm:text-sm">
               {detail.author || "未知作者"}
             </p>
-            {/* 作者标签(可点):与普通标签区分(圆角 + 👤 + 紫色系);点击选中后与标签共用操作条 */}
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted sm:mt-3 sm:gap-x-4 sm:gap-y-1.5">
+              <span className="flex items-center gap-1" title="爱心数">
+                <Heart className="h-3.5 w-3.5" />
+                {formatCount(likesCount)}
+              </span>
+              <span className="flex items-center gap-1" title="点击数">
+                <Eye className="h-3.5 w-3.5" />
+                {formatCount(detail.views)}
+              </span>
+              <span className="flex items-center gap-1" title="章节数">
+                <BookOpen className="h-3.5 w-3.5" />
+                {detail.epCount} 章
+              </span>
+              {detail.updateAt && <span>更新于 {detail.updateAt}</span>}
+            </div>
+          </div>
+        </div>
+
+        {/* 作者标签(可点) + 标签(移动端 >8 个默认折叠) + 统一操作条 */}
+        {(authors.length > 0 || detail.tags.length > 0 || selectedItems.length > 0) && (
+          <div className="mt-3.5 space-y-2.5 border-t border-border/50 pt-3">
             {authors.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs text-muted">作者:</span>
                 {authors.map((author) => {
                   const selected = selectedItems.some(
@@ -612,37 +663,26 @@ function DetailBody({
                 })}
               </div>
             )}
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
-              <span className="flex items-center gap-1" title="爱心数">
-                <Heart className="h-3.5 w-3.5" />
-                {formatCount(likesCount)}
-              </span>
-              <span className="flex items-center gap-1" title="点击数">
-                <Eye className="h-3.5 w-3.5" />
-                {formatCount(detail.views)}
-              </span>
-              <span className="flex items-center gap-1" title="章节数">
-                <BookOpen className="h-3.5 w-3.5" />
-                {detail.epCount} 章
-              </span>
-              {detail.updateAt && <span>更新于 {detail.updateAt}</span>}
-            </div>
+
             {detail.tags.length > 0 && (
-              <div className="mt-3">
-                {/* 标签可点(支持多选):选中高亮;已收藏标签带 ★ 角标 */}
+              <div>
+                {/* 标签可点(支持多选):选中高亮;已收藏标签带 ★ 角标;移动端 >8 默认折叠 */}
                 <div className="flex flex-wrap gap-1.5">
-                  {detail.tags.map((tag) => {
+                  {detail.tags.map((tag, index) => {
                     const selected = selectedItems.some(
                       (it) => it.type === "tag" && it.value === tag
                     );
                     const saved = savedTags.has(tag);
+                    const hiddenOnMobile = hasMoreTagsOnMobile && !tagsExpanded && index >= 8;
                     return (
                       <button
                         key={tag}
                         type="button"
                         onClick={() => onToggleItem({ type: "tag", value: tag })}
                         title={saved ? "已收藏的标签" : "点击选中(可多选后批量收藏)"}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                        className={`${
+                          hiddenOnMobile ? "hidden sm:inline-flex" : "inline-flex"
+                        } items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
                           selected
                             ? "border-accent/60 bg-accent/10 text-accent"
                             : "border-border/60 bg-background text-muted hover:border-accent/40 hover:text-foreground"
@@ -654,8 +694,28 @@ function DetailBody({
                     );
                   })}
                 </div>
+                {hasMoreTagsOnMobile && (
+                  <button
+                    type="button"
+                    onClick={() => setTagsExpanded((v) => !v)}
+                    className="mt-2 inline-flex items-center gap-1 text-xs text-accent transition-opacity hover:opacity-80 sm:hidden"
+                  >
+                    {tagsExpanded ? (
+                      <>
+                        <ChevronUp className="h-3.5 w-3.5" />
+                        收起
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                        展开全部 {detail.tags.length} 个标签
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             )}
+
             {/* 统一操作条(标签/作者共用,独立于 detail.tags 渲染避免仅选中作者时看不到操作条) */}
             {selectedItems.length > 0 && (() => {
               const last = selectedItems[selectedItems.length - 1];
@@ -664,7 +724,7 @@ function DetailBody({
               ).length;
               const allSaved = toAddCount === 0;
               return (
-              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[11px] text-muted">
                   已选 {selectedItems.length} 项
                   {selectedItems.some((it) => it.type === "author") ? "(含作者)" : ""}
@@ -715,7 +775,7 @@ function DetailBody({
               );
             })()}
           </div>
-        </div>
+        )}
 
         {/* 操作条:开始/继续阅读(主)+ 点赞 / 收藏(切换语义) */}
         <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
@@ -885,6 +945,54 @@ function DetailBody({
       <div className="mt-4">
         <JmCommentPanel aid={aid} />
       </div>
+
+      {/* 移动端底部固定操作栏 */}
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border/60 bg-card/95 px-3 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] backdrop-blur-xl sm:hidden">
+        <div className="mx-auto flex max-w-5xl items-center gap-2">
+          {primaryReadHref ? (
+            <Link
+              to={primaryReadHref}
+              className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-medium text-white transition-opacity hover:opacity-90"
+            >
+              <PlayCircle className="h-4 w-4 shrink-0" />
+              <span className="truncate">{continueInfo ? "继续阅读" : "开始阅读"}</span>
+            </Link>
+          ) : (
+            <span className="inline-flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-muted/20 px-4 text-sm font-medium text-muted">
+              暂无章节
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={onFavorite}
+            disabled={favBusy}
+            className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              favorited
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                : "border-border bg-background text-muted hover:border-accent/50 hover:text-foreground"
+            }`}
+          >
+            {favBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : favorited ? (
+              <BookmarkCheck className="h-4 w-4" />
+            ) : (
+              <Bookmark className="h-4 w-4" />
+            )}
+            {favorited ? "已收藏" : "收藏"}
+          </button>
+
+          <div className="shrink-0 [&_button]:h-10 [&_button]:px-3 [&_button]:text-xs [&>button:nth-of-type(n+2)]:hidden">
+            <JmDownloadButton
+              aid={aid}
+              title={detail.title}
+              author={detail.author}
+              chapters={rawEpisodes}
+            />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -894,8 +1002,8 @@ function DetailSkeleton() {
   return (
     <div className="animate-pulse">
       <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
-        <div className="flex flex-col gap-5 sm:flex-row">
-          <div className="aspect-[3/4] w-36 shrink-0 self-center rounded-lg bg-muted/15 sm:w-44" />
+        <div className="flex flex-row gap-3.5 sm:gap-5">
+          <div className="aspect-[3/4] w-28 shrink-0 self-start rounded-lg bg-muted/15 sm:w-44" />
           <div className="flex-1 space-y-3 py-1">
             <div className="h-4 w-20 rounded bg-muted/15" />
             <div className="h-5 w-3/4 rounded bg-muted/15" />

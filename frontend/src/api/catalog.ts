@@ -24,6 +24,7 @@ interface FetchCatalogItemsOptions {
   search?: string;
   page: number;
   pageSize: number;
+  sortBy?: "title" | "addedAt";
   sortOrder?: "asc" | "desc";
   libraryIds?: string[];
   signal?: AbortSignal;
@@ -34,6 +35,7 @@ export async function fetchCatalogItems({
   search,
   page,
   pageSize,
+  sortBy = "title",
   sortOrder = "asc",
   libraryIds,
   signal,
@@ -42,7 +44,7 @@ export async function fetchCatalogItems({
     contentType,
     page: String(page),
     pageSize: String(pageSize),
-    sortBy: "title",
+    sortBy,
     sortOrder,
   });
   if (search) params.set("search", search);

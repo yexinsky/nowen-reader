@@ -12,7 +12,7 @@
  * - 只负责「填充父容器」,宽高比/圆角/模糊等由调用方在父级控制
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const PALETTE = [
   "from-accent/35 to-accent/5 text-accent",
@@ -63,9 +63,19 @@ export interface JmCoverProps {
 
 export function JmCover({ src, title, blurred = false, className = "" }: JmCoverProps) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
-  // 换了封面(例如换了漫画)后重置失败态
-  useEffect(() => setFailed(false), [src]);
+  // 换了封面(例如换了漫画)后重置失败态与加载态;已命中缓存则直接标记已加载
+  useEffect(() => {
+    setFailed(false);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
 
   const blurClass = blurred ? "select-none blur-lg" : "";
   const palette = useMemo(() => paletteOf(title), [title]);
@@ -84,13 +94,22 @@ export function JmCover({ src, title, blurred = false, className = "" }: JmCover
   }
 
   return (
-    <img
-      src={src}
-      alt={title}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className={`h-full w-full object-cover ${blurClass} ${className}`}
-    />
+    <div className="relative h-full w-full overflow-hidden">
+      {!loaded && (
+        <div aria-hidden="true" className="absolute inset-0 animate-pulse bg-muted/20" />
+      )}
+      <img
+        ref={imgRef}
+        src={src}
+        alt={title}
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`h-full w-full object-cover transition-opacity duration-200 ${
+          loaded ? "opacity-100" : "opacity-0"
+        } ${blurClass} ${className}`}
+      />
+    </div>
   );
 }
 

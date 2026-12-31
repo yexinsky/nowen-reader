@@ -17,6 +17,7 @@ import type { JmComicItem } from "@/lib/jm/types";
 import { JmDownloadDialog, type JmDownloadBatchItem } from "@/components/jm/download/DownloadDialog";
 import { JmDownloadTasksPanel } from "@/components/jm/download/DownloadTasks";
 import { BatchActionBar, BatchActionBarSpacer } from "@/components/BatchActionBar";
+import { useToast } from "@/components/Toast";
 
 interface BatchSelectionValue {
   selectMode: boolean;
@@ -40,6 +41,7 @@ export function JmBatchSelectionProvider({
   children: ReactNode;
   hint?: string;
 }) {
+  const toast = useToast();
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -153,6 +155,11 @@ export function JmBatchSelectionProvider({
         onClose={() => setDialogOpen(false)}
         batch={selectedComics}
         onOpenTasks={() => setTasksOpen(true)}
+        onBatchSuccess={(count) => {
+          exitSelectMode();
+          setDialogOpen(false);
+          toast.success(`已将 ${count} 部漫画加入下载队列`);
+        }}
       />
       <JmDownloadTasksPanel open={tasksOpen} onClose={() => setTasksOpen(false)} />
     </BatchSelectionContext.Provider>

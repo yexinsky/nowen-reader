@@ -27,6 +27,7 @@ import {
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useToast } from "@/components/Toast";
@@ -37,12 +38,14 @@ import {
   batchDeleteGroups,
   mergeGroups,
   exportGroups,
+  fetchGroupedComicMap,
 } from "@/api/groups";
 import type { ComicGroup } from "@/hooks/useComicTypes";
 import AutoDetectPanel from "@/components/AutoDetectPanel";
 import { fetchCatalogItems } from "@/api/catalog";
 import type { CatalogItem } from "@/api/catalog";
 import { PageContent, PageHeader } from "@/components/PageHeader";
+import { suggestGroupName } from "@/lib/group-name";
 
 // ============================================================
 // 类型与工具函数
@@ -127,10 +130,15 @@ export default function CollectionsPage() {
   const [createComicSearch, setCreateComicSearch] = useState("");
   const [createComicPage, setCreateComicPage] = useState(1);
   const [createCatalogItems, setCreateCatalogItems] = useState<CatalogItem[]>([]);
+  const [ungroupedCatalogItems, setUngroupedCatalogItems] = useState<CatalogItem[]>([]);
   const [createComicsTotalPages, setCreateComicsTotalPages] = useState(0);
   const [loadingCreateComics, setLoadingCreateComics] = useState(false);
   const [selectedCreateComicIds, setSelectedCreateComicIds] = useState<Set<string>>(new Set());
   const [selectedCreateSeriesIds, setSelectedCreateSeriesIds] = useState<Set<string>>(new Set());
+  const [selectedCreateTitles, setSelectedCreateTitles] = useState<Record<string, string>>({});
+  const [onlyUngrouped, setOnlyUngrouped] = useState(true);
+  const [groupedComicMap, setGroupedComicMap] = useState<Record<string, number[]>>({});
+  const [groupedMapLoaded, setGroupedMapLoaded] = useState(false);
   const createComicSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [createComicDebouncedSearch, setCreateComicDebouncedSearch] = useState("");
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
@@ -143,16 +151,37 @@ export default function CollectionsPage() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const tCollections = (t as any).collections || {};
 
-  // 打开创建弹窗时，同步 contentFilter 到 createContentType 并加载漫画列表
+  // 打开创建弹窗时，同步 contentFilter 到 createContentType 并加载已分组映射
   useEffect(() => {
-    if (showCreateDialog) {
-      setCreateContentType(contentFilter);
-      setCreateComicSearch("");
-      setCreateComicDebouncedSearch("");
-      setCreateComicPage(1);
-      setSelectedCreateComicIds(new Set());
-      setSelectedCreateSeriesIds(new Set());
-    }
+    if (!showCreateDialog) return;
+    let cancelled = false;
+    setCreateContentType(contentFilter);
+    setCreateComicSearch("");
+    setCreateComicDebouncedSearch("");
+    setCreateComicPage(1);
+    setSelectedCreateComicIds(new Set());
+    setSelectedCreateSeriesIds(new Set());
+    setSelectedCreateTitles({});
+    setOnlyUngrouped(true);
+    setGroupedMapLoaded(false);
+
+    fetchGroupedComicMap()
+      .then((map) => {
+        if (!cancelled) {
+          setGroupedComicMap(map);
+          setGroupedMapLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGroupedComicMap({});
+          setGroupedMapLoaded(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [showCreateDialog, contentFilter]);
 
   // 搜索防抖
@@ -165,9 +194,70 @@ export default function CollectionsPage() {
     return () => { if (createComicSearchTimer.current) clearTimeout(createComicSearchTimer.current); };
   }, [createComicSearch]);
 
-  // 加载漫画/小说列表（创建弹窗内）
+  // 加载漫画/小说列表（创建弹窗内 — 仅看未入合集模式）
   useEffect(() => {
-    if (!showCreateDialog) return;
+    if (!showCreateDialog || !onlyUngrouped) return;
+    if (!groupedMapLoaded) {
+      setLoadingCreateComics(true);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingCreateComics(true);
+
+    const loadUngrouped = async () => {
+      try {
+        const first = await fetchCatalogItems({
+          contentType: createContentType,
+          search: createComicDebouncedSearch,
+          page: 1,
+          pageSize: 100,
+          sortBy: "addedAt",
+          sortOrder: "desc",
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        const isUngrouped = (item: CatalogItem) =>
+          !(item.kind === "comic" && (groupedComicMap[item.id]?.length ?? 0) > 0);
+
+        const collected: CatalogItem[] = (first.items || []).filter(isUngrouped);
+        const maxPages = Math.min(first.totalPages || 1, 10);
+
+        for (let page = 2; page <= maxPages; page++) {
+          const next = await fetchCatalogItems({
+            contentType: createContentType,
+            search: createComicDebouncedSearch,
+            page,
+            pageSize: 100,
+            sortBy: "addedAt",
+            sortOrder: "desc",
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          collected.push(...(next.items || []).filter(isUngrouped));
+        }
+
+        if (!controller.signal.aborted) {
+          setUngroupedCatalogItems(collected);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setUngroupedCatalogItems([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingCreateComics(false);
+        }
+      }
+    };
+
+    loadUngrouped();
+    return () => controller.abort();
+  }, [showCreateDialog, onlyUngrouped, groupedMapLoaded, groupedComicMap, createContentType, createComicDebouncedSearch]);
+
+  // 加载漫画/小说列表（创建弹窗内 — 全部作品模式）
+  useEffect(() => {
+    if (!showCreateDialog || onlyUngrouped) return;
     const controller = new AbortController();
     setLoadingCreateComics(true);
     fetchCatalogItems({
@@ -175,6 +265,8 @@ export default function CollectionsPage() {
       search: createComicDebouncedSearch,
       page: createComicPage,
       pageSize: 12,
+      sortBy: "addedAt",
+      sortOrder: "desc",
       signal: controller.signal,
     })
       .then((data) => {
@@ -192,7 +284,31 @@ export default function CollectionsPage() {
         if (!controller.signal.aborted) setLoadingCreateComics(false);
       });
     return () => controller.abort();
-  }, [showCreateDialog, createContentType, createComicDebouncedSearch, createComicPage]);
+  }, [showCreateDialog, onlyUngrouped, createContentType, createComicDebouncedSearch, createComicPage]);
+
+  const CREATE_CATALOG_PAGE_SIZE = 12;
+  const displayedCreateCatalogItems = useMemo(() => {
+    if (!onlyUngrouped) return createCatalogItems;
+    const start = (createComicPage - 1) * CREATE_CATALOG_PAGE_SIZE;
+    return ungroupedCatalogItems.slice(start, start + CREATE_CATALOG_PAGE_SIZE);
+  }, [onlyUngrouped, createCatalogItems, ungroupedCatalogItems, createComicPage]);
+
+  const displayedCreateComicsTotalPages = onlyUngrouped
+    ? Math.max(1, Math.ceil(ungroupedCatalogItems.length / CREATE_CATALOG_PAGE_SIZE))
+    : createComicsTotalPages;
+
+  const selectedCreateCount = selectedCreateComicIds.size + selectedCreateSeriesIds.size;
+
+  const handleAutoFillCreateName = useCallback(() => {
+    const titles = Object.values(selectedCreateTitles);
+    if (titles.length === 0) return;
+    const suggested = suggestGroupName(titles);
+    if (suggested) {
+      setCreateName(suggested);
+    } else {
+      toast.info("未检测到明显的公共名称，请手动输入");
+    }
+  }, [selectedCreateTitles, toast]);
 
   // 挂载保护期结束后解除保护
   useEffect(() => {
@@ -326,6 +442,7 @@ export default function CollectionsPage() {
         setCreateName("");
         setSelectedCreateComicIds(new Set());
         setSelectedCreateSeriesIds(new Set());
+        setSelectedCreateTitles({});
         loadGroups();
       }
     } finally {
@@ -974,7 +1091,7 @@ export default function CollectionsPage() {
 
       {/* ── 手动创建合集弹窗 ── */}
       {showCreateDialog && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 animate-backdrop-in" onClick={() => { setShowCreateDialog(false); setCreateName(""); }}>
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 animate-backdrop-in" onClick={() => { setShowCreateDialog(false); setCreateName(""); setSelectedCreateTitles({}); }}>
           <div className="w-[90vw] max-w-lg max-h-[85vh] flex flex-col rounded-2xl border border-border bg-card shadow-2xl animate-modal-in" onClick={(e) => e.stopPropagation()}>
             {/* 标题 */}
             <div className="flex items-center gap-2 p-6 pb-0">
@@ -986,16 +1103,28 @@ export default function CollectionsPage() {
 
             {/* 内容区域（可滚动） */}
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-              {/* 合集名称 */}
-              <input
-                type="text"
-                value={createName}
-                onChange={(e) => setCreateName(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && (selectedCreateComicIds.size + selectedCreateSeriesIds.size) > 0 && handleCreate()}
-                placeholder={tGroup.groupNamePlaceholder || "输入合集名称..."}
-                className="w-full rounded-xl bg-background px-4 py-2.5 text-sm text-foreground placeholder:text-muted/50 outline-none focus:ring-1 focus:ring-accent/50"
-                autoFocus
-              />
+              {/* 合集名称 + 自动填充 */}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={createName}
+                  onChange={(e) => setCreateName(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && selectedCreateCount > 0 && handleCreate()}
+                  placeholder={tGroup.groupNamePlaceholder || "输入合集名称..."}
+                  className="min-w-0 flex-1 rounded-xl bg-background px-4 py-2.5 text-sm text-foreground placeholder:text-muted/50 outline-none focus:ring-1 focus:ring-accent/50"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={handleAutoFillCreateName}
+                  disabled={selectedCreateCount === 0}
+                  className="flex shrink-0 items-center gap-1.5 rounded-xl border border-border bg-background px-3 py-2.5 text-xs font-medium text-accent transition-colors hover:bg-card-hover disabled:opacity-40 disabled:cursor-not-allowed"
+                  title="根据已选作品标题自动提取公共名称"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>自动填充</span>
+                </button>
+              </div>
 
               {/* 类型切换 */}
               <div className="flex gap-1 rounded-lg bg-background p-1">
@@ -1009,6 +1138,7 @@ export default function CollectionsPage() {
                       setCreateComicDebouncedSearch("");
                       setSelectedCreateComicIds(new Set());
                       setSelectedCreateSeriesIds(new Set());
+                      setSelectedCreateTitles({});
                     }}
                     className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                       createContentType === type
@@ -1021,16 +1151,39 @@ export default function CollectionsPage() {
                 ))}
               </div>
 
-              {/* 搜索 */}
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted" />
-                <input
-                  type="text"
-                  value={createComicSearch}
-                  onChange={(e) => setCreateComicSearch(e.target.value)}
-                  placeholder={createContentType === "comic" ? "搜索漫画..." : "搜索小说..."}
-                  className="w-full rounded-lg bg-background pl-9 pr-3 py-2 text-xs text-foreground placeholder:text-muted/50 outline-none focus:ring-1 focus:ring-accent/50"
-                />
+              {/* 搜索 + 仅看未入合集 */}
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted" />
+                  <input
+                    type="text"
+                    value={createComicSearch}
+                    onChange={(e) => setCreateComicSearch(e.target.value)}
+                    placeholder={createContentType === "comic" ? "搜索漫画..." : "搜索小说..."}
+                    className="w-full rounded-lg bg-background pl-9 pr-3 py-2 text-xs text-foreground placeholder:text-muted/50 outline-none focus:ring-1 focus:ring-accent/50"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyUngrouped((prev) => !prev);
+                    setCreateComicPage(1);
+                  }}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                    onlyUngrouped
+                      ? "border-accent/40 bg-accent/10 text-accent"
+                      : "border-border/60 bg-background text-muted hover:text-foreground"
+                  }`}
+                >
+                  <span
+                    className={`flex h-3.5 w-3.5 items-center justify-center rounded-sm border ${
+                      onlyUngrouped ? "border-accent bg-accent text-white" : "border-border"
+                    }`}
+                  >
+                    {onlyUngrouped && <Check className="h-2.5 w-2.5" />}
+                  </span>
+                  <span>仅看未入合集</span>
+                </button>
               </div>
 
               {/* 漫画/小说列表 */}
@@ -1038,20 +1191,24 @@ export default function CollectionsPage() {
                 <div className="flex items-center justify-center py-8">
                   <Loader2 className="h-5 w-5 animate-spin text-accent" />
                 </div>
-              ) : createCatalogItems.length === 0 ? (
+              ) : displayedCreateCatalogItems.length === 0 ? (
                 <div className="py-8 text-center text-xs text-muted">
-                  {createComicDebouncedSearch ? "未找到匹配结果" : "暂无内容"}
+                  {onlyUngrouped
+                    ? (createComicDebouncedSearch ? "未找到匹配的未入合集作品" : "所有作品均已加入合集")
+                    : (createComicDebouncedSearch ? "未找到匹配结果" : "暂无内容")}
                 </div>
               ) : (
                 <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                  {createCatalogItems.map((item) => {
+                  {displayedCreateCatalogItems.map((item) => {
                     const isSeries = item.kind === "series";
+                    const itemKey = `${item.kind}:${item.id}`;
                     const isSelected = isSeries
                       ? selectedCreateSeriesIds.has(item.id)
                       : selectedCreateComicIds.has(item.id);
+                    const isGrouped = !isSeries && (groupedComicMap[item.id]?.length ?? 0) > 0;
                     return (
                       <button
-                        key={`${item.kind}:${item.id}`}
+                        key={itemKey}
                         type="button"
                         onClick={() => {
                           const updateSelection = isSeries
@@ -1061,6 +1218,15 @@ export default function CollectionsPage() {
                             const next = new Set(prev);
                             if (next.has(item.id)) next.delete(item.id);
                             else next.add(item.id);
+                            return next;
+                          });
+                          setSelectedCreateTitles((prev) => {
+                            const next = { ...prev };
+                            if (isSelected) {
+                              delete next[itemKey];
+                            } else {
+                              next[itemKey] = item.title;
+                            }
                             return next;
                           });
                         }}
@@ -1079,6 +1245,11 @@ export default function CollectionsPage() {
                         {isSeries && (
                           <div className="absolute top-1 right-1 z-10 rounded bg-accent/90 px-1 py-0.5 text-[9px] font-medium text-white shadow-sm">
                             {item.itemCount} 项
+                          </div>
+                        )}
+                        {!onlyUngrouped && isGrouped && (
+                          <div className="absolute top-1 right-1 z-10 rounded bg-card/90 border border-border/60 px-1 py-0.5 text-[9px] font-medium text-muted shadow-sm">
+                            已入合集
                           </div>
                         )}
                         {/* 封面 */}
@@ -1107,7 +1278,7 @@ export default function CollectionsPage() {
               )}
 
               {/* 分页 */}
-              {createComicsTotalPages > 1 && (
+              {displayedCreateComicsTotalPages > 1 && (
                 <div className="flex items-center justify-center gap-2 text-xs text-muted">
                   <button
                     onClick={() => setCreateComicPage((p) => Math.max(1, p - 1))}
@@ -1117,10 +1288,10 @@ export default function CollectionsPage() {
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </button>
-                  <span>{createComicPage} / {createComicsTotalPages}</span>
+                  <span>{createComicPage} / {displayedCreateComicsTotalPages}</span>
                   <button
-                    onClick={() => setCreateComicPage((p) => Math.min(createComicsTotalPages, p + 1))}
-                    disabled={createComicPage >= createComicsTotalPages}
+                    onClick={() => setCreateComicPage((p) => Math.min(displayedCreateComicsTotalPages, p + 1))}
+                    disabled={createComicPage >= displayedCreateComicsTotalPages}
                     className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-background disabled:opacity-30"
                     title={t.home.nextPage || "下一页"}
                   >
@@ -1133,8 +1304,8 @@ export default function CollectionsPage() {
             {/* 底部按钮 */}
             <div className="flex items-center justify-between border-t border-border px-6 py-4">
               <span className="text-xs text-muted">
-                {(selectedCreateComicIds.size + selectedCreateSeriesIds.size) > 0
-                  ? `已选 ${selectedCreateComicIds.size + selectedCreateSeriesIds.size} 项`
+                {selectedCreateCount > 0
+                  ? `已选 ${selectedCreateCount} 项`
                   : ""}
               </span>
               <div className="flex gap-3">
@@ -1144,6 +1315,7 @@ export default function CollectionsPage() {
                     setCreateName("");
                     setSelectedCreateComicIds(new Set());
                     setSelectedCreateSeriesIds(new Set());
+                    setSelectedCreateTitles({});
                   }}
                   className="rounded-lg bg-card px-4 py-2 text-sm text-foreground hover:bg-card-hover"
                 >

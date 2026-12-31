@@ -326,23 +326,39 @@ export interface JmDownloadFabProps {
   };
   /** 批量上下文:提供「下载已选中 N 部」入口 */
   batch?: JmDownloadBatchItem[];
-  /** 定位类名(缺省左下角,避开阅读页右下角的章节导航) */
+  /** 按钮样式类名 */
   className?: string;
+  /** 外层定位容器类名(覆盖默认左下角定位) */
+  containerClassName?: string;
+  /** 工具栏可见时上移(bottom-24),避免压在底栏上 */
+  raised?: boolean;
   label?: string;
 }
 
-export function JmDownloadFab({ comic, batch, className, label }: JmDownloadFabProps) {
+export function JmDownloadFab({
+  comic,
+  batch,
+  className,
+  containerClassName,
+  raised = false,
+  label,
+}: JmDownloadFabProps) {
   const { activeCount } = useJmDownloadCenter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<null | { pids?: string[]; batch?: JmDownloadBatchItem[] }>(null);
   const [tasksOpen, setTasksOpen] = useState(false);
 
-  // 长按/展开后点击外部收起
+  // 菜单展开时支持 Escape 键关闭
   useEffect(() => {
     if (!menuOpen) return;
-    const close = () => setMenuOpen(false);
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [menuOpen]);
 
   const hasActions = !!comic || (batch && batch.length > 0);
@@ -350,88 +366,111 @@ export function JmDownloadFab({ comic, batch, className, label }: JmDownloadFabP
 
   return (
     <>
-      <button
-        type="button"
-        aria-label={label || "下载"}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (hasActions) setMenuOpen((v) => !v);
-          else setTasksOpen(true);
-        }}
-        className={
-          className ??
-          "fixed bottom-5 left-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-lg backdrop-blur-xl transition-transform active:scale-95"
-        }
-        title={label || "批量下载"}
-      >
-        <Download className="h-5 w-5" />
-        {activeCount > 0 && (
-          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">
-            {activeCount > 99 ? "99+" : activeCount}
-          </span>
-        )}
-      </button>
-
-      {/* 动作菜单 */}
+      {/* 点击外部透明遮罩:移动端收起菜单且不透传到阅读器热区 */}
       {menuOpen && (
         <div
-          className="fixed bottom-20 left-4 z-[65] w-56 overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {comic && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setDialog({});
-                }}
-                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-card-hover"
-              >
-                <Download className="h-4 w-4 text-accent" />
-                下载整本(全部章节)
-              </button>
-              {comic.currentPid && (
+          aria-hidden="true"
+          className="fixed inset-0 z-[60]"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMenuOpen(false);
+          }}
+        />
+      )}
+
+      {/* 定位容器:按钮与弹出菜单共用同一锚点,上移时菜单同步跟随且不遮挡按钮 */}
+      <div
+        className={
+          containerClassName
+            ? `${containerClassName} ${menuOpen ? "z-[65]" : ""}`
+            : `fixed left-4 ${raised ? "bottom-24" : "bottom-5"} ${
+                menuOpen ? "z-[65]" : "z-30"
+              } transition-[bottom] duration-200`
+        }
+      >
+        {/* 动作菜单:锚定在按钮正上方 */}
+        {menuOpen && (
+          <div
+            className="absolute bottom-full left-0 mb-2 w-56 overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {comic && (
+              <>
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
-                    setDialog({ pids: [comic.currentPid!] });
+                    setDialog({});
                   }}
                   className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-card-hover"
                 >
                   <Download className="h-4 w-4 text-accent" />
-                  下载本章{comic.currentTitle ? `:${comic.currentTitle.slice(0, 10)}` : ""}
+                  下载整本(全部章节)
                 </button>
-              )}
-            </>
-          )}
-          {batchActive && (
+                {comic.currentPid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDialog({ pids: [comic.currentPid!] });
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-card-hover"
+                  >
+                    <Download className="h-4 w-4 text-accent" />
+                    下载本章{comic.currentTitle ? `:${comic.currentTitle.slice(0, 10)}` : ""}
+                  </button>
+                )}
+              </>
+            )}
+            {batchActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setDialog({ batch });
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-card-hover"
+              >
+                <Download className="h-4 w-4 text-accent" />
+                下载已选 {batch!.length} 部
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 setMenuOpen(false);
-                setDialog({ batch });
+                setTasksOpen(true);
               }}
-              className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm text-foreground transition-colors hover:bg-card-hover"
+              className="flex w-full items-center gap-2 border-t border-border/60 px-3 py-2.5 text-left text-sm text-muted transition-colors hover:bg-card-hover hover:text-foreground"
             >
-              <Download className="h-4 w-4 text-accent" />
-              下载已选 {batch!.length} 部
+              <Loader2 className="h-4 w-4" />
+              下载任务{activeCount > 0 ? `(${activeCount})` : ""}
             </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          aria-label={label || "下载"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (hasActions) setMenuOpen((v) => !v);
+            else setTasksOpen(true);
+          }}
+          className={`${
+            className ??
+            "relative flex h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-lg backdrop-blur-xl transition-transform active:scale-95"
+          }${menuOpen ? " !opacity-100" : ""}`}
+          title={label || "批量下载"}
+        >
+          <Download className="h-5 w-5" />
+          {activeCount > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-white">
+              {activeCount > 99 ? "99+" : activeCount}
+            </span>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              setTasksOpen(true);
-            }}
-            className="flex w-full items-center gap-2 border-t border-border/60 px-3 py-2.5 text-left text-sm text-muted transition-colors hover:bg-card-hover hover:text-foreground"
-          >
-            <Loader2 className="h-4 w-4" />
-            下载任务{activeCount > 0 ? `(${activeCount})` : ""}
-          </button>
-        </div>
-      )}
+        </button>
+      </div>
 
       <JmDownloadDialog
         open={dialog !== null}

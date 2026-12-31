@@ -1624,6 +1624,7 @@ export default function BooksPage() {
       {showMergeDialog && (
         <MergeGroupDialog
           selectedCount={selectedIds.size}
+          selectedTitles={sortedComics.filter((c) => selectedIds.has(c.id)).map((c) => c.title)}
           onConfirm={(name) => {
             handleMergeToGroup(name);
             setShowMergeDialog(false);

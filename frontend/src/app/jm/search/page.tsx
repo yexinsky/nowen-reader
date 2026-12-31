@@ -21,11 +21,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import Link from "next/link";
-import { AlertTriangle, ChevronDown, Compass, Loader2, RotateCcw, Search, Tag, User, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Compass, History, Loader2, RotateCcw, Search, SlidersHorizontal, Tag, Trash2, User, X } from "lucide-react";
 import { PageContent, PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toast";
 import { JmErrorCard, JmGate } from "@/components/jm/JmGate";
 import { JmComicGrid } from "@/components/jm/ComicGrid";
+import { BackToTopButton } from "@/components/jm/BackToTopButton";
 import { JmBatchSelectionProvider } from "@/components/jm/download/BatchDownload";
 import { isJmApiError, jmRemoveTagFavorite, jmSearch, jmTagFavorites } from "@/lib/jm/client";
 import { JmBackButton } from "@/components/jm/JmBackButton";
@@ -40,6 +41,34 @@ import type {
 
 /** 上游页码封顶:达 120 页停止加载并提示 */
 const MAX_PAGE = 120;
+
+const SEARCH_HISTORY_KEY = "jm:searchHistory";
+const MAX_SEARCH_HISTORY = 10;
+
+function loadSearchHistory(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      .slice(0, MAX_SEARCH_HISTORY);
+  } catch {
+    return [];
+  }
+}
+
+function saveSearchHistory(list: string[]) {
+  if (typeof window === "undefined") return;
+  try {
+    if (list.length === 0) window.localStorage.removeItem(SEARCH_HISTORY_KEY);
+    else window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+  } catch {
+    // 忽略隐私模式 / 配额异常
+  }
+}
 
 /** 排行类排序:上游 /categories/filter 路径会忽略关键字,仅限分类浏览模式(对齐 JM 官方前端) */
 const RANK_SORTS: readonly string[] = ["mv_m", "mv_w", "mv_t"];
@@ -244,6 +273,7 @@ export default function JmSearchPage() {
           <SearchContent />
         </JmGate>
       </PageContent>
+      <BackToTopButton />
     </>
   );
 }
@@ -265,6 +295,40 @@ function SearchContent() {
     () => toConditions(initialForm).conditions
   );
   const [notice, setNotice] = useState<string | null>(null);
+  const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
+  const lastQueryRef = useRef<string>(searchParams.toString());
+
+  const recordHistory = useCallback((keyword: string) => {
+    const trimmed = keyword.trim();
+    if (!trimmed) return;
+    setHistory((prev) => {
+      const next = [trimmed, ...prev.filter((k) => k !== trimmed)].slice(0, MAX_SEARCH_HISTORY);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    setHistory([]);
+    saveSearchHistory([]);
+  }, []);
+
+  // 监听外部 URL 变化(浏览器前进/后退或站内链接跳转 /jm/search?keyword=...)，同步表单与结果
+  const currentQuery = searchParams.toString();
+  useEffect(() => {
+    if (currentQuery === lastQueryRef.current) return;
+    lastQueryRef.current = currentQuery;
+    const nextForm = currentQuery ? queryToForm(new URLSearchParams(currentQuery)) : INITIAL_FORM;
+    const { conditions, notice: n } = toConditions(nextForm);
+    setForm({
+      ...nextForm,
+      mainCategory: conditions.mainCategory ?? "",
+      sort: conditions.sort,
+    });
+    setNotice(n);
+    setPageCap(false);
+    setSubmitted(conditions);
+  }, [currentQuery]);
 
   // 我的标签(收藏的标签):挂载拉取,失败静默为空(不阻塞搜索)
   const [savedTags, setSavedTags] = useState<JmTagFavorite[]>([]);
@@ -340,10 +404,13 @@ function SearchContent() {
       setNotice(n);
       setPageCap(false);
       setSubmitted(conditions);
+      if (conditions.keyword) recordHistory(conditions.keyword);
       // replace:连续调条件不应堆出一串历史,返回要回到进入搜索前的页面
-      setSearchParams(formToQuery(corrected), { replace: true });
+      const nextQuery = formToQuery(corrected);
+      lastQueryRef.current = nextQuery.toString();
+      setSearchParams(nextQuery, { replace: true });
     },
-    [setSearchParams]
+    [recordHistory, setSearchParams]
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -422,6 +489,7 @@ function SearchContent() {
       <SearchFormPanel
         form={form}
         keywordMode={keywordMode}
+        history={history}
         onFormChange={setForm}
         onSubmit={handleSubmit}
         onEnter={submitKeyword}
@@ -430,6 +498,8 @@ function SearchContent() {
         onMainCategoryChange={updateMainCategory}
         onYearChange={updateYear}
         onMonthChange={updateMonth}
+        onHistorySelect={(kw) => runSearch({ ...form, keyword: kw })}
+        onHistoryClear={clearHistory}
       />
 
       {/* 上游怪癖提示(自动取消分类 / 页码封顶) */}
@@ -633,6 +703,7 @@ function SavedTagsRow({
 function SearchFormPanel({
   form,
   keywordMode,
+  history,
   onFormChange,
   onSubmit,
   onEnter,
@@ -641,9 +712,12 @@ function SearchFormPanel({
   onMainCategoryChange,
   onYearChange,
   onMonthChange,
+  onHistorySelect,
+  onHistoryClear,
 }: {
   form: SearchForm;
   keywordMode: boolean;
+  history: string[];
   onFormChange: (updater: (prev: SearchForm) => SearchForm) => void;
   onSubmit: (e: React.FormEvent) => void;
   /** 回车显式提交(不依赖表单隐式提交) */
@@ -654,11 +728,20 @@ function SearchFormPanel({
   /** 年份/月份也即时生效,和其余下拉一致(不再需要额外点一次「搜索」) */
   onYearChange: (y: string) => void;
   onMonthChange: (m: string) => void;
+  onHistorySelect: (keyword: string) => void;
+  onHistoryClear: () => void;
 }) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilterCount =
+    (form.searchType !== "site" ? 1 : 0) +
+    (form.mainCategory !== "" ? 1 : 0) +
+    (form.y !== "" ? 1 : 0) +
+    (form.m !== "" ? 1 : 0);
+
   return (
     <form
       onSubmit={onSubmit}
-      className="mb-5 space-y-3 rounded-xl border border-border bg-card p-4"
+      className="mb-5 space-y-3 rounded-xl border border-border bg-card p-3.5 sm:p-4"
     >
       {/* 关键字 + 搜索按钮(回车触发) */}
       <div className="flex gap-2">
@@ -681,15 +764,15 @@ function SearchFormPanel({
         </div>
         <button
           type="submit"
-          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-5 text-sm font-medium text-white transition-opacity hover:opacity-90"
+          className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-medium text-white transition-opacity hover:opacity-90 sm:px-5"
         >
           <Search className="h-4 w-4" />
           搜索
         </button>
       </div>
 
-      {/* 条件行:排序 / 范围 / 年月 / 主分类 */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {/* 条件行:移动端仅首行展示「排序 + 筛选开关」,其余高级筛选折叠;桌面端全部平铺 */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-4">
         <label className="flex items-center gap-1.5">
           <span className="text-xs text-muted">排序</span>
           <select
@@ -710,76 +793,130 @@ function SearchFormPanel({
           </select>
         </label>
 
-        <label className="flex items-center gap-1.5">
-          <span className="text-xs text-muted">范围</span>
-          <select
-            value={form.searchType}
-            onChange={(e) => onSearchTypeChange(e.target.value as JmSearchType)}
-            disabled={!keywordMode}
-            title={keywordMode ? undefined : "仅关键字搜索时可用"}
-            className={SELECT_CLASS}
-          >
-            {SEARCH_TYPES.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <button
+          type="button"
+          onClick={() => setFiltersOpen((v) => !v)}
+          aria-expanded={filtersOpen}
+          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs text-muted transition-colors hover:border-accent/50 hover:text-foreground sm:hidden"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <span>筛选</span>
+          {activeFilterCount > 0 && (
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-medium leading-none text-white">
+              {activeFilterCount}
+            </span>
+          )}
+          <ChevronDown
+            className={`h-3 w-3 transition-transform ${filtersOpen ? "rotate-180" : ""}`}
+          />
+        </button>
 
-        <label className="flex items-center gap-1.5">
-          <span className="text-xs text-muted">年份</span>
-          <select
-            value={form.y}
-            onChange={(e) => onYearChange(e.target.value)}
-            disabled={!keywordMode}
-            title={keywordMode ? undefined : "仅关键字搜索时可用"}
-            className={SELECT_CLASS}
-          >
-            <option value="">全部年份</option>
-            {YEAR_OPTIONS.map((y) => (
-              <option key={y} value={String(y)}>
-                {y}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className={`${filtersOpen ? "block" : "hidden"} w-full sm:block sm:w-auto`}>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 sm:pt-0">
+            <label className="flex items-center gap-1.5">
+              <span className="text-xs text-muted">范围</span>
+              <select
+                value={form.searchType}
+                onChange={(e) => onSearchTypeChange(e.target.value as JmSearchType)}
+                disabled={!keywordMode}
+                title={keywordMode ? undefined : "仅关键字搜索时可用"}
+                className={SELECT_CLASS}
+              >
+                {SEARCH_TYPES.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-        <label className="flex items-center gap-1.5">
-          <span className="text-xs text-muted">月份</span>
-          <select
-            value={form.m}
-            onChange={(e) => onMonthChange(e.target.value)}
-            disabled={!keywordMode || !form.y}
-            title={!form.y ? "需先选择年份" : keywordMode ? undefined : "仅关键字搜索时可用"}
-            className={SELECT_CLASS}
-          >
-            <option value="">全部月份</option>
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-              <option key={m} value={String(m)}>
-                {m} 月
-              </option>
-            ))}
-          </select>
-        </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-xs text-muted">年份</span>
+              <select
+                value={form.y}
+                onChange={(e) => onYearChange(e.target.value)}
+                disabled={!keywordMode}
+                title={keywordMode ? undefined : "仅关键字搜索时可用"}
+                className={SELECT_CLASS}
+              >
+                <option value="">全部年份</option>
+                {YEAR_OPTIONS.map((y) => (
+                  <option key={y} value={String(y)}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-        <label className="flex items-center gap-1.5">
-          <span className="text-xs text-muted">分类</span>
-          <select
-            value={form.mainCategory}
-            onChange={(e) => onMainCategoryChange(e.target.value)}
-            disabled={keywordMode}
-            title={keywordMode ? "关键字搜索时不按分类浏览" : undefined}
-            className={SELECT_CLASS}
-          >
-            {MAIN_CATEGORIES.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-xs text-muted">月份</span>
+              <select
+                value={form.m}
+                onChange={(e) => onMonthChange(e.target.value)}
+                disabled={!keywordMode || !form.y}
+                title={!form.y ? "需先选择年份" : keywordMode ? undefined : "仅关键字搜索时可用"}
+                className={SELECT_CLASS}
+              >
+                <option value="">全部月份</option>
+                {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                  <option key={m} value={String(m)}>
+                    {m} 月
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5">
+              <span className="text-xs text-muted">分类</span>
+              <select
+                value={form.mainCategory}
+                onChange={(e) => onMainCategoryChange(e.target.value)}
+                disabled={keywordMode}
+                title={keywordMode ? "关键字搜索时不按分类浏览" : undefined}
+                className={SELECT_CLASS}
+              >
+                {MAIN_CATEGORIES.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
       </div>
+
+      {/* 最近搜索历史 chips(横滑不换行,点击立即搜索) */}
+      {history.length > 0 && (
+        <div className="flex items-center gap-2 border-t border-border/50 pt-2.5">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
+            <History className="h-3 w-3" />
+            最近
+          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {history.map((kw) => (
+              <button
+                key={kw}
+                type="button"
+                onClick={() => onHistorySelect(kw)}
+                className="shrink-0 rounded-full border border-border/60 bg-background px-2.5 py-0.5 text-xs text-foreground/90 transition-colors hover:border-accent/50 hover:text-accent"
+              >
+                {kw}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={onHistoryClear}
+            title="清空搜索历史"
+            aria-label="清空搜索历史"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:text-foreground"
+          >
+            <Trash2 className="h-3 w-3" />
+            清空
+          </button>
+        </div>
+      )}
     </form>
   );
 }

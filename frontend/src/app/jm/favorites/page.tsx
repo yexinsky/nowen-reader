@@ -18,6 +18,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { BookmarkX, FolderOpen, Loader2, Undo2, X } from "lucide-react";
 import { PageContent, PageHeader } from "@/components/PageHeader";
 import { JmErrorCard, JmGate } from "@/components/jm/JmGate";
@@ -34,10 +35,12 @@ import {
   jmRemoveFavorite,
 } from "@/lib/jm/client";
 import { JmBackButton } from "@/components/jm/JmBackButton";
+import { BackToTopButton } from "@/components/jm/BackToTopButton";
 import { JmDownloadTasksButton } from "@/components/jm/download/DownloadTasks";
 import type { JmComicItem, JmFavoriteFolder } from "@/lib/jm/types";
 
 const DEFAULT_FOLDER_ID = "0";
+const FAVORITES_SCROLL_STORAGE_KEY = "jm:favoritesScrollY";
 
 /** 撤销条保留时长(ms):足够看清并点撤销,又不至于长期占据版面 */
 const UNDO_TTL_MS = 8000;
@@ -74,12 +77,36 @@ export default function JmFavoritesPage() {
 
 function FavoritesContent() {
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // 收藏夹(#20)
   const [folders, setFolders] = useState<JmFavoriteFolder[]>([]);
   const [foldersLoading, setFoldersLoading] = useState(true);
   const [foldersError, setFoldersError] = useState<unknown>(null);
-  const [folderId, setFolderId] = useState<string>(DEFAULT_FOLDER_ID);
+  const folderId = searchParams.get("folder") || DEFAULT_FOLDER_ID;
+  const setFolderId = useCallback(
+    (nextId: string) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (!nextId || nextId === DEFAULT_FOLDER_ID) {
+            next.delete("folder");
+          } else {
+            next.set("folder", nextId);
+          }
+          return next;
+        },
+        { replace: true }
+      );
+      try {
+        sessionStorage.setItem(FAVORITES_SCROLL_STORAGE_KEY, "0");
+      } catch {
+        // ignore
+      }
+      window.scrollTo(0, 0);
+    },
+    [setSearchParams]
+  );
 
   // 收藏列表(#21)
   const [items, setItems] = useState<JmComicItem[]>([]);
@@ -97,6 +124,47 @@ function FavoritesContent() {
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const reqRef = useRef(0);
+  const restoredScrollRef = useRef(false);
+
+  // 首次数据加载完成后恢复上次滚动位置
+  useEffect(() => {
+    if (loading || restoredScrollRef.current) return;
+    restoredScrollRef.current = true;
+    let saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(FAVORITES_SCROLL_STORAGE_KEY) || "0");
+    } catch {
+      saved = 0;
+    }
+    if (!Number.isFinite(saved) || saved <= 0) return;
+
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        window.scrollTo(0, saved);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [loading]);
+
+  // 被动监听滚动并在卸载时保存当前位置
+  useEffect(() => {
+    const saveScroll = () => {
+      try {
+        sessionStorage.setItem(FAVORITES_SCROLL_STORAGE_KEY, String(Math.round(window.scrollY)));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("scroll", saveScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", saveScroll);
+      saveScroll();
+    };
+  }, []);
 
   const loadFolders = useCallback(async () => {
     setFoldersLoading(true);
@@ -350,6 +418,8 @@ function FavoritesContent() {
           )}
         </>
       )}
+
+      <BackToTopButton />
     </div>
   );
 }

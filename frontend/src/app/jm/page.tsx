@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "react-router-dom";
 import {
   Bookmark,
   CalendarCheck,
@@ -28,7 +29,9 @@ import {
   Tag,
 } from "lucide-react";
 import { PageContent, PageHeader } from "@/components/PageHeader";
+import { OnlineSourceSwitch } from "@/components/OnlineSourceSwitch";
 import { SheetBody, SheetHeader, SheetOverlay, sheetCardClass } from "@/components/Sheet";
+import { BackToTopButton } from "@/components/jm/BackToTopButton";
 import { JmDownloadTasksButton } from "@/components/jm/download/DownloadTasks";
 import { JmErrorCard, JmGate } from "@/components/jm/JmGate";
 import { JmComicCard } from "@/components/jm/ComicCard";
@@ -36,7 +39,14 @@ import { JmComicGrid } from "@/components/jm/ComicGrid";
 import { JmBatchSelectionProvider } from "@/components/jm/download/BatchDownload";
 import { JmSignCalendar } from "@/components/jm/SignCalendar";
 import { resolveJmUrl } from "@/lib/jm/config";
-import { isJmApiError, jmLatest, jmPromote, jmSearch, jmSerialization } from "@/lib/jm/client";
+import {
+  isJmApiError,
+  jmLatest,
+  jmPromote,
+  jmSearch,
+  jmSerialization,
+  jmSignStatus,
+} from "@/lib/jm/client";
 import { useJmSession } from "@/lib/jm/session";
 import type {
   JmComicItem,
@@ -55,6 +65,15 @@ const TABS = [
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
+
+const HOME_SCROLL_STORAGE_KEY = "jm:homeScrollY";
+
+function parseTabKey(raw: string | null): TabKey {
+  if (raw === "recommend" || raw === "latest" || raw === "weekly" || raw === "serialization") {
+    return raw;
+  }
+  return "recommend";
+}
 
 const WEEK_DAYS: { value: JmSerializationDay; label: string }[] = [
   { value: 1, label: "周一" },
@@ -78,6 +97,17 @@ function todaySerializationDay(): JmSerializationDay {
   return (dow === 0 ? 7 : dow) as JmSerializationDay;
 }
 
+function parseSerializationDay(raw: string | null): JmSerializationDay {
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 1 && n <= 7) return n as JmSerializationDay;
+  return todaySerializationDay();
+}
+
+function parseSerializationType(raw: string | null): JmSerializationType {
+  if (raw === "all" || raw === "manga" || raw === "hanman") return raw;
+  return "all";
+}
+
 function trimTrailingZero(s: string): string {
   return s.endsWith(".0") ? s.slice(0, -2) : s;
 }
@@ -96,7 +126,12 @@ export default function JmHomePage() {
         description="推荐 · 最新 · 每周热门 · 连载表"
         icon={Compass}
         width="management"
-        actions={<JmDownloadTasksButton />}
+        actions={
+          <>
+            <OnlineSourceSwitch active="jm" />
+            <JmDownloadTasksButton />
+          </>
+        }
       />
       <PageContent width="management">
         <JmGate>
@@ -108,34 +143,92 @@ export default function JmHomePage() {
 }
 
 function HomeContent() {
-  const [activeTab, setActiveTab] = useState<TabKey>("recommend");
-  // 已挂载过的标签保持挂载(隐藏),切回不重复请求
-  const [mountedTabs, setMountedTabs] = useState<Record<TabKey, boolean>>({
-    recommend: true,
-    latest: false,
-    weekly: false,
-    serialization: false,
-  });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = parseTabKey(searchParams.get("tab"));
 
-  const switchTab = useCallback((key: TabKey) => {
-    setActiveTab(key);
-    setMountedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  // 已挂载过的标签保持挂载(隐藏),切回不重复请求
+  const [mountedTabs, setMountedTabs] = useState<Record<TabKey, boolean>>(() => ({
+    recommend: activeTab === "recommend",
+    latest: activeTab === "latest",
+    weekly: activeTab === "weekly",
+    serialization: activeTab === "serialization",
+  }));
+
+  useEffect(() => {
+    setMountedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
+
+  // 挂载后恢复上次滚动位置(从详情页返回时保持阅读位置)
+  useEffect(() => {
+    let saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(HOME_SCROLL_STORAGE_KEY) || "0");
+    } catch {
+      saved = 0;
+    }
+    if (!Number.isFinite(saved) || saved <= 0) return;
+
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        window.scrollTo(0, saved);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, []);
+
+  // 被动监听滚动并在卸载时保存当前滚动位置
+  useEffect(() => {
+    const saveScroll = () => {
+      try {
+        sessionStorage.setItem(HOME_SCROLL_STORAGE_KEY, String(Math.round(window.scrollY)));
+      } catch {
+        // 忽略隐私模式/配额错误
+      }
+    };
+    window.addEventListener("scroll", saveScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", saveScroll);
+      saveScroll();
+    };
+  }, []);
+
+  const switchTab = useCallback(
+    (key: TabKey) => {
+      setMountedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("tab", key);
+          return next;
+        },
+        { replace: true }
+      );
+      try {
+        sessionStorage.setItem(HOME_SCROLL_STORAGE_KEY, "0");
+      } catch {
+        // ignore
+      }
+      window.scrollTo(0, 0);
+    },
+    [setSearchParams]
+  );
 
   return (
     <div>
       <UserCard />
 
-      {/* 标签切换
-       * 不做 sticky:祖先(AppShell / animate-page-enter)都带 overflow-x-hidden,
-       * 会把祖先变成滚动容器,sticky 反而永远不触发。首屏改由「压缩用户卡」保证。 */}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      {/* 吸顶主标签栏 */}
+      <div className="sticky top-0 z-20 -mx-4 mb-4 flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-hide border-b border-border/40 bg-background/90 px-4 py-2.5 backdrop-blur-md sm:mx-0 sm:border-b-0 sm:bg-background/90 sm:px-0">
         {TABS.map((tab) => (
           <button
             key={tab.key}
             type="button"
             onClick={() => switchTab(tab.key)}
-            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-all ${
+            className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-all ${
               activeTab === tab.key
                 ? "bg-accent text-white"
                 : "border border-border/40 bg-card text-muted hover:border-border hover:text-foreground"
@@ -161,6 +254,8 @@ function HomeContent() {
             ))}
         </div>
       ))}
+
+      <BackToTopButton />
     </div>
   );
 }
@@ -173,6 +268,23 @@ function UserCard() {
   const { userInfo } = useJmSession();
   const [signOpen, setSignOpen] = useState(false);
   const [signStatus, setSignStatus] = useState<JmSignStatus | null>(null);
+
+  // 挂载时静默拉取签到状态,让红点/已签到态在首页立即可见
+  useEffect(() => {
+    if (!userInfo) return;
+    let cancelled = false;
+    jmSignStatus()
+      .then((status) => {
+        if (!cancelled) setSignStatus(status);
+      })
+      .catch(() => {
+        // 静默失败,不影响首页展示
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userInfo]);
+
   if (!userInfo) return null;
 
   const avatarUrl = resolveJmUrl(userInfo.avatarUrl);
@@ -612,8 +724,40 @@ function WeeklyTab() {
 /* ── 连载表(#10 serialization) ── */
 
 function SerializationTab() {
-  const [day, setDay] = useState<JmSerializationDay>(todaySerializationDay);
-  const [type, setType] = useState<JmSerializationType>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const day = parseSerializationDay(searchParams.get("day"));
+  const type = parseSerializationType(searchParams.get("stype"));
+
+  const setDay = useCallback(
+    (nextDay: JmSerializationDay) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("tab", "serialization");
+          next.set("day", String(nextDay));
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  const setType = useCallback(
+    (nextType: JmSerializationType) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("tab", "serialization");
+          next.set("stype", nextType);
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
   const [items, setItems] = useState<JmComicItem[]>([]);
   const [page, setPage] = useState(0);
   const [hasNext, setHasNext] = useState(false);
@@ -662,14 +806,9 @@ function SerializationTab() {
 
   const sentinelRef = useBottomAutoLoad(loadMore, !loading && !error && hasNext);
 
-  if (loading) return <GridSkeleton />;
-  if (error && items.length === 0) {
-    return <JmErrorCard error={error} onRetry={() => load(day, type, 1)} />;
-  }
-
   return (
     <div>
-      {/* 星期 + 类型筛选 */}
+      {/* 星期 + 类型筛选:始终挂载,切换筛选时不闪烁 */}
       <div className="mb-5 flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <ClockLabel />
@@ -707,20 +846,28 @@ function SerializationTab() {
         </div>
       </div>
 
-      <JmBatchSelectionProvider comics={items}>
-        <JmComicGrid comics={items} emptyText="该筛选下暂无连载更新" />
-      </JmBatchSelectionProvider>
-      {items.length > 0 && (
-        <div ref={sentinelRef}>
-          <LoadMoreFooter
-            loadingMore={loadingMore}
-            error={error}
-            canLoadMore={hasNext}
-            ended={!hasNext}
-            onLoadMore={loadMore}
-            onRetry={() => load(day, type, page + 1)}
-          />
-        </div>
+      {loading ? (
+        <GridSkeleton />
+      ) : error && items.length === 0 ? (
+        <JmErrorCard error={error} onRetry={() => load(day, type, 1)} />
+      ) : (
+        <>
+          <JmBatchSelectionProvider comics={items}>
+            <JmComicGrid comics={items} emptyText="该筛选下暂无连载更新" />
+          </JmBatchSelectionProvider>
+          {items.length > 0 && (
+            <div ref={sentinelRef}>
+              <LoadMoreFooter
+                loadingMore={loadingMore}
+                error={error}
+                canLoadMore={hasNext}
+                ended={!hasNext}
+                onLoadMore={loadMore}
+                onRetry={() => load(day, type, page + 1)}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -48,6 +48,8 @@ export function JmChapterNav({
   const [error, setError] = useState<string | null>(null);
   /** 已拉取章节清单的 aid:同一部漫画内切换章节不重复请求 */
   const loadedAidRef = useRef<string>("");
+  /** 当前章节按钮引用:打开弹层时自动滚动到视口中央 */
+  const activeItemRef = useRef<HTMLButtonElement | null>(null);
 
   const fetchEpisodes = useCallback(async (targetAid: string, force: boolean) => {
     if (!targetAid) return;
@@ -83,6 +85,28 @@ export function JmChapterNav({
     }
   }, [aid]);
 
+  // 弹层打开时监听全局 Escape 关闭(避免依赖不可聚焦的遮罩 div)
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  // 弹层打开且章节渲染后,自动将当前章节滚动到可视区域中央
+  useEffect(() => {
+    if (!open || !episodes || episodes.length === 0) return;
+    const raf = requestAnimationFrame(() => {
+      activeItemRef.current?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open, episodes, currentPid]);
+
   /* 当前章在清单中的位置 → 上一章/下一章(下一章优先用 #15 的 nextPid) */
   const currentIndex = useMemo(
     () => (episodes ? episodes.findIndex((e) => e.pid === currentPid) : -1),
@@ -110,8 +134,8 @@ export function JmChapterNav({
           e.stopPropagation();
           openSheet();
         }}
-        className={`fixed right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-transform active:scale-95 ${
-          raised ? "bottom-24" : "bottom-5"
+        className={`fixed right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-[bottom,opacity,transform] duration-200 active:scale-95 ${
+          raised ? "bottom-24 opacity-100" : "bottom-5 opacity-45 hover:opacity-100"
         } ${
           light
             ? "border-black/[0.06] bg-white/85 text-gray-700 shadow-black/10"
@@ -128,12 +152,6 @@ export function JmChapterNav({
           onClick={(e) => {
             e.stopPropagation();
             setOpen(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              setOpen(false);
-            }
           }}
         >
           <div
@@ -187,6 +205,7 @@ export function JmChapterNav({
                     return (
                       <li key={ep.pid}>
                         <button
+                          ref={active ? activeItemRef : undefined}
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -234,7 +253,7 @@ export function JmChapterNav({
             </div>
 
             {/* 底部快捷翻章 */}
-            <div className={`flex items-center gap-2 border-t px-3 py-2.5 ${borderColor}`}>
+            <div className={`flex items-center gap-2 border-t px-3 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] ${borderColor}`}>
               <button
                 type="button"
                 disabled={!prevEpisode}

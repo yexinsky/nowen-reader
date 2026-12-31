@@ -24,8 +24,9 @@ func (h *CatalogHandler) ListItems(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "contentType must be comic or novel"})
 		return
 	}
-	if sortBy := strings.TrimSpace(c.DefaultQuery("sortBy", "title")); sortBy != "title" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "sortBy must be title"})
+	sortBy := strings.TrimSpace(c.DefaultQuery("sortBy", "title"))
+	if sortBy != "title" && sortBy != "addedAt" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "sortBy must be title or addedAt"})
 		return
 	}
 	sortOrder := strings.ToLower(strings.TrimSpace(c.DefaultQuery("sortOrder", "asc")))
@@ -68,6 +69,7 @@ func (h *CatalogHandler) ListItems(c *gin.Context) {
 	result, err := store.GetCatalogItems(store.CatalogItemQueryOptions{
 		Search:           c.Query("search"),
 		ContentType:      contentType,
+		SortBy:           sortBy,
 		SortOrder:        sortOrder,
 		Page:             page,
 		PageSize:         pageSize,

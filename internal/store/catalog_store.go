@@ -26,6 +26,7 @@ type CatalogItem struct {
 type CatalogItemQueryOptions struct {
 	Search           string
 	ContentType      string
+	SortBy           string
 	SortOrder        string
 	Page             int
 	PageSize         int
@@ -59,6 +60,10 @@ func GetCatalogItems(opts CatalogItemQueryOptions) (*CatalogItemResult, error) {
 	if opts.ContentType != "novel" {
 		opts.ContentType = "comic"
 	}
+	sortBy := "title"
+	if strings.EqualFold(strings.TrimSpace(opts.SortBy), "addedAt") {
+		sortBy = "addedAt"
+	}
 	sortOrder := "ASC"
 	if strings.EqualFold(opts.SortOrder, "desc") {
 		sortOrder = "DESC"
@@ -68,12 +73,12 @@ func GetCatalogItems(opts CatalogItemQueryOptions) (*CatalogItemResult, error) {
 		return emptyCatalogItemResult(page, pageSize), nil
 	}
 	if opts.ContentType == "novel" {
-		return getNovelCatalogItems(opts, page, pageSize, sortOrder)
+		return getNovelCatalogItems(opts, page, pageSize, sortBy, sortOrder)
 	}
-	return getComicCatalogItems(opts, page, pageSize, sortOrder)
+	return getComicCatalogItems(opts, page, pageSize, sortBy, sortOrder)
 }
 
-func getComicCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sortOrder string) (*CatalogItemResult, error) {
+func getComicCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sortBy, sortOrder string) (*CatalogItemResult, error) {
 	seriesConditions := []string{`c_series."type" = 'comic'`, `c_series."libraryId" = s."libraryId"`}
 	seriesArgs := make([]interface{}, 0, len(opts.LibraryIDs))
 	if len(opts.LibraryIDs) > 0 {
@@ -89,7 +94,8 @@ func getComicCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sort
 		         NULLIF(MAX(CASE WHEN c_series."id" = s."coverComicId" THEN c_series."id" ELSE '' END), ''),
 		         MIN(c_series."id")
 		       ) AS "coverComicId",
-		       COUNT(DISTINCT c_series."id") AS "itemCount"
+		       COUNT(DISTINCT c_series."id") AS "itemCount",
+		       COALESCE(MAX(c_series."addedAt"), '') AS "addedAt"
 		FROM "ComicSeries" s
 		JOIN "ComicSeriesItem" csi_series ON csi_series."seriesId" = s."id"
 		JOIN "Comic" c_series ON c_series."id" = csi_series."comicId"
@@ -115,13 +121,15 @@ func getComicCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sort
 
 	cte += `
 		SELECT 'series' AS "kind", vs."id", vs."title", vs."coverComicId",
-		       vs."itemCount", vs."libraryId", title_sort_key(vs."title") AS "sortKey"
+		       vs."itemCount", vs."libraryId", title_sort_key(vs."title") AS "sortKey",
+		       vs."addedAt" AS "addedAt"
 		FROM "ValidSeries" vs
 		WHERE ` + seriesWhere + `
 		UNION ALL
 		SELECT 'comic' AS "kind", c."id", c."title", c."id" AS "coverComicId",
 		       1 AS "itemCount", c."libraryId",
-		       COALESCE(NULLIF(c."titleSortKey", ''), title_sort_key(c."title")) AS "sortKey"
+		       COALESCE(NULLIF(c."titleSortKey", ''), title_sort_key(c."title")) AS "sortKey",
+		       COALESCE(c."addedAt", '') AS "addedAt"
 		FROM "Comic" c
 		WHERE c."type" = 'comic'`
 
@@ -143,10 +151,10 @@ func getComicCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sort
 		WHERE csi_member."comicId" = c."id"
 	))`
 
-	return queryCatalogItems(cte, catalogArgs, page, pageSize, sortOrder)
+	return queryCatalogItems(cte, catalogArgs, page, pageSize, sortBy, sortOrder)
 }
 
-func getNovelCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sortOrder string) (*CatalogItemResult, error) {
+func getNovelCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sortBy, sortOrder string) (*CatalogItemResult, error) {
 	conditions := []string{`c."type" = 'novel'`}
 	args := make([]interface{}, 0, len(opts.LibraryIDs)+2)
 	if len(opts.LibraryIDs) > 0 {
@@ -164,17 +172,23 @@ func getNovelCatalogItems(opts CatalogItemQueryOptions, page, pageSize int, sort
 	cte := `WITH "CatalogItems" AS (
 		SELECT 'comic' AS "kind", c."id", c."title", c."id" AS "coverComicId",
 		       1 AS "itemCount", c."libraryId",
-		       COALESCE(NULLIF(c."titleSortKey", ''), title_sort_key(c."title")) AS "sortKey"
+		       COALESCE(NULLIF(c."titleSortKey", ''), title_sort_key(c."title")) AS "sortKey",
+		       COALESCE(c."addedAt", '') AS "addedAt"
 		FROM "Comic" c
 		WHERE ` + strings.Join(conditions, " AND ") + `
 	)`
-	return queryCatalogItems(cte, args, page, pageSize, sortOrder)
+	return queryCatalogItems(cte, args, page, pageSize, sortBy, sortOrder)
 }
 
-func queryCatalogItems(cte string, args []interface{}, page, pageSize int, sortOrder string) (*CatalogItemResult, error) {
+func queryCatalogItems(cte string, args []interface{}, page, pageSize int, sortBy, sortOrder string) (*CatalogItemResult, error) {
 	var total int
 	if err := db.QueryRow(cte+` SELECT COUNT(*) FROM "CatalogItems"`, args...).Scan(&total); err != nil {
 		return nil, fmt.Errorf("count catalog items: %w", err)
+	}
+
+	orderBy := `"sortKey" ` + sortOrder + `, "title" COLLATE NOCASE ` + sortOrder + `, "id" ASC`
+	if sortBy == "addedAt" {
+		orderBy = `"addedAt" ` + sortOrder + `, "sortKey" ASC, "title" COLLATE NOCASE ASC, "id" ASC`
 	}
 
 	queryArgs := append([]interface{}{}, args...)
@@ -182,7 +196,7 @@ func queryCatalogItems(cte string, args []interface{}, page, pageSize int, sortO
 	rows, err := db.Query(cte+`
 		SELECT "kind", "id", "title", "coverComicId", "itemCount", "libraryId"
 		FROM "CatalogItems"
-		ORDER BY "sortKey" `+sortOrder+`, "title" COLLATE NOCASE `+sortOrder+`, "id" ASC
+		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?
 	`, queryArgs...)
 	if err != nil {

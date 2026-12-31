@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { CalendarRange } from "lucide-react";
 import { PageContent, PageHeader } from "@/components/PageHeader";
 import { JmErrorCard, JmGate } from "@/components/jm/JmGate";
@@ -18,8 +19,11 @@ import { JmComicGrid } from "@/components/jm/ComicGrid";
 import { JmBatchSelectionProvider } from "@/components/jm/download/BatchDownload";
 import { jmWeek, jmWeekFilter } from "@/lib/jm/client";
 import { JmBackButton } from "@/components/jm/JmBackButton";
+import { BackToTopButton } from "@/components/jm/BackToTopButton";
 import { JmDownloadTasksButton } from "@/components/jm/download/DownloadTasks";
 import type { JmComicItem, JmWeekCategory } from "@/lib/jm/types";
+
+const WEEK_SCROLL_STORAGE_KEY = "jm:weekScrollY";
 
 const WEEK_TYPES = [
   { value: "manga", label: "漫画" },
@@ -27,6 +31,11 @@ const WEEK_TYPES = [
   { value: "another", label: "其他" },
 ] as const;
 type WeekType = (typeof WEEK_TYPES)[number]["value"];
+
+function parseWeekType(raw: string | null): WeekType {
+  if (raw === "manga" || raw === "hanman" || raw === "another") return raw;
+  return "manga";
+}
 
 /** 期数/类型 chip 样式(与在线首页标签切换一致) */
 const CHIP_CLASS = "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all";
@@ -112,13 +121,104 @@ function WeekContent() {
 /* ── 单期浏览器(#12,无翻页) ── */
 
 function WeekBrowser({ categories }: { categories: JmWeekCategory[] }) {
-  // 默认最新一期(列表新→旧)、类型漫画
-  const [issueId, setIssueId] = useState(categories[0]?.id ?? "");
-  const [type, setType] = useState<WeekType>("manga");
+  const [searchParams, setSearchParams] = useSearchParams();
+  // 默认最新一期(列表新→旧)、类型漫画;与 URL ?issue=&type= 双向同步
+  const rawIssue = searchParams.get("issue");
+  const issueId =
+    rawIssue && categories.some((c) => c.id === rawIssue)
+      ? rawIssue
+      : (categories[0]?.id ?? "");
+  const type = parseWeekType(searchParams.get("type"));
+
+  const setIssueId = useCallback(
+    (nextId: string) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextId) {
+            next.set("issue", nextId);
+          } else {
+            next.delete("issue");
+          }
+          return next;
+        },
+        { replace: true }
+      );
+      try {
+        sessionStorage.setItem(WEEK_SCROLL_STORAGE_KEY, "0");
+      } catch {
+        // ignore
+      }
+      window.scrollTo(0, 0);
+    },
+    [setSearchParams]
+  );
+
+  const setType = useCallback(
+    (nextType: WeekType) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("type", nextType);
+          return next;
+        },
+        { replace: true }
+      );
+      try {
+        sessionStorage.setItem(WEEK_SCROLL_STORAGE_KEY, "0");
+      } catch {
+        // ignore
+      }
+      window.scrollTo(0, 0);
+    },
+    [setSearchParams]
+  );
+
   const [items, setItems] = useState<JmComicItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const reqRef = useRef(0);
+  const restoredScrollRef = useRef(false);
+
+  // 首次数据加载完成后恢复上次滚动位置
+  useEffect(() => {
+    if (loading || restoredScrollRef.current) return;
+    restoredScrollRef.current = true;
+    let saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(WEEK_SCROLL_STORAGE_KEY) || "0");
+    } catch {
+      saved = 0;
+    }
+    if (!Number.isFinite(saved) || saved <= 0) return;
+
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        window.scrollTo(0, saved);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [loading]);
+
+  // 被动监听滚动并在卸载时保存当前位置
+  useEffect(() => {
+    const saveScroll = () => {
+      try {
+        sessionStorage.setItem(WEEK_SCROLL_STORAGE_KEY, String(Math.round(window.scrollY)));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("scroll", saveScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", saveScroll);
+      saveScroll();
+    };
+  }, []);
 
   const load = useCallback(async (id: string, nextType: WeekType) => {
     if (!id) {
@@ -191,6 +291,8 @@ function WeekBrowser({ categories }: { categories: JmWeekCategory[] }) {
           <JmComicGrid comics={items} emptyText="该期暂无内容" />
         </JmBatchSelectionProvider>
       )}
+
+      <BackToTopButton />
     </div>
   );
 }

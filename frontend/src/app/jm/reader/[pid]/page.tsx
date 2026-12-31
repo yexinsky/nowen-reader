@@ -82,7 +82,7 @@ function ReaderLoadingScreen() {
 }
 
 /** 3001:章节不存在提示卡 */
-function ChapterNotFoundCard() {
+function ChapterNotFoundCard({ onBack }: { onBack: () => void }) {
   return (
     <FullScreenShell>
       <div className="w-full max-w-md rounded-xl border border-white/[0.08] bg-zinc-900/95 p-8 text-center shadow-2xl">
@@ -93,7 +93,7 @@ function ChapterNotFoundCard() {
         <p className="mt-2 text-sm text-white/50">该章节可能已被删除,或链接中的章节 id 无效。</p>
         <button
           type="button"
-          onClick={() => window.history.back()}
+          onClick={onBack}
           className="mt-6 inline-flex items-center justify-center rounded-lg border border-white/[0.08] px-4 py-2 text-sm font-medium text-white/80 transition-colors hover:bg-white/[0.06]"
         >
           返回上一页
@@ -104,7 +104,7 @@ function ChapterNotFoundCard() {
 }
 
 /** 章节清单为空(#15 成功但无图片) */
-function EmptyChapterCard() {
+function EmptyChapterCard({ onBack }: { onBack: () => void }) {
   return (
     <FullScreenShell>
       <div className="w-full max-w-md rounded-xl border border-white/[0.08] bg-zinc-900/95 p-8 text-center shadow-2xl">
@@ -115,7 +115,7 @@ function EmptyChapterCard() {
         <p className="mt-2 text-sm text-white/50">该章节没有可阅读的图片。</p>
         <button
           type="button"
-          onClick={() => window.history.back()}
+          onClick={onBack}
           className="mt-6 inline-flex items-center justify-center rounded-lg border border-white/[0.08] px-4 py-2 text-sm font-medium text-white/80 transition-colors hover:bg-white/[0.06]"
         >
           返回上一页
@@ -140,9 +140,27 @@ export default function JmReaderPage() {
 
   // 章节数据(#15)
   const [photos, setPhotos] = useState<JmPhotos | null>(null);
+  const [albumTitle, setAlbumTitle] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [retryTick, setRetryTick] = useState(0);
+
+  const effectiveAid = photos?.aid || aidParam;
+
+  // 懒加载作品级标题(按 aid 缓存):供「下载整本」使用,避免用单章名命名整本归档
+  useEffect(() => {
+    setAlbumTitle("");
+    if (!effectiveAid || !isLoggedIn) return;
+    let cancelled = false;
+    void loadJmAlbumMeta(effectiveAid).then((meta) => {
+      if (!cancelled && meta?.title) {
+        setAlbumTitle(meta.title);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveAid, isLoggedIn]);
 
   // 页码(内部 1 基;现有视图组件/工具栏为 0 基口径,边界处换算)
   const [currentPage, setCurrentPage] = useState(1);
@@ -201,7 +219,6 @@ export default function JmReaderPage() {
     photosRef.current = null;
     pendingPageRef.current = null;
     lastReportedPageRef.current = 0;
-    setPhotos(null);
     setError(null);
     setLoading(true);
     jmPhotos(pid)
@@ -237,7 +254,7 @@ export default function JmReaderPage() {
 
   // ② 页码变化 → 防抖 1200ms 合并上报(每次变化重置计时,只报最新页码)
   useEffect(() => {
-    if (!photos || !readerOpts.progressTracking) return;
+    if (!photos || loading || !readerOpts.progressTracking) return;
     if (currentPage === lastReportedPageRef.current) return;
     pendingPageRef.current = currentPage;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
@@ -246,7 +263,7 @@ export default function JmReaderPage() {
       const pending = pendingPageRef.current;
       if (pending !== null) reportProgress(pending);
     }, REPORT_DEBOUNCE_MS);
-  }, [currentPage, photos, readerOpts.progressTracking, reportProgress]);
+  }, [currentPage, photos, loading, readerOpts.progressTracking, reportProgress]);
 
   /* ── 模式/方向:直接从共享偏好派生(与现有阅读器同口径:ttb/无限滚动 → 条漫) ── */
   const effectiveMode: ComicReadingMode =
@@ -328,17 +345,25 @@ export default function JmReaderPage() {
   /* ── AOP 切面 ①:图片加载失败捕获重试 ──
    * React onErrorCapture 在捕获阶段收集视图组件内部 <img> 的 error 事件,
    * 对经 #16 代理的图片自动追加 cache-bust 重试(按 img 计数,上限 MAX_IMAGE_RETRY)。
-   * 直接改 DOM src 不走 React 状态,视图组件无感知、零改动;换章后节点重建计数自然清零 */
+   * 直接改 DOM src 不走 React 状态,视图组件无感知、零改动;记录 jmRetrySrc 以兼容 DOM 复用 */
   const handleImageErrorCapture = useCallback((e: React.SyntheticEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target || target.tagName !== "IMG") return;
     const img = target as HTMLImageElement;
     if (!img.src.includes("/api/image")) return;
-    const retries = Number.parseInt(img.dataset.jmRetry ?? "0", 10) || 0;
-    if (retries >= MAX_IMAGE_RETRY) return;
-    img.dataset.jmRetry = String(retries + 1);
     try {
       const url = new URL(img.src);
+      const baseUrl = new URL(img.src);
+      baseUrl.searchParams.delete("r");
+      baseUrl.searchParams.delete("_jm_retry");
+      const baseSrc = baseUrl.toString();
+      if (img.dataset.jmRetrySrc !== baseSrc) {
+        img.dataset.jmRetrySrc = baseSrc;
+        img.dataset.jmRetry = "0";
+      }
+      const retries = Number.parseInt(img.dataset.jmRetry ?? "0", 10) || 0;
+      if (retries >= MAX_IMAGE_RETRY) return;
+      img.dataset.jmRetry = String(retries + 1);
       url.searchParams.set("r", String(Date.now()));
       img.src = url.toString();
     } catch {
@@ -354,10 +379,9 @@ export default function JmReaderPage() {
     [navigate]
   );
 
-  // 返回:优先详情页(?aid= 来源参数或 #15 返回的 aid),无 aid 则浏览器后退
   // 返回:优先在应用历史内回退(回到进入阅读器前的详情/搜索页,栈自然收缩,
   // 不会把 reader 残留在栈里造成「返回后又回到阅读页」的循环);
-  // 无应用历史(直接打开/刷新进入)时回详情页。
+  // 无应用历史(直接打开/刷新进入)时回详情页或 JM 首页。
   const handleBack = useCallback(() => {
     const histState = window.history.state as { idx?: number } | null;
     if ((histState?.idx ?? 0) > 0) {
@@ -365,8 +389,7 @@ export default function JmReaderPage() {
       return;
     }
     const aid = aidParam || photos?.aid;
-    if (aid) navigate(`/jm/comic/${aid}`);
-    else window.history.back();
+    navigate(aid ? `/jm/comic/${aid}` : "/jm");
   }, [aidParam, photos, navigate]);
 
   // 工具栏模式切换 → 写共享偏好(与现有阅读器 handleModeChange 同口径)
@@ -419,24 +442,24 @@ export default function JmReaderPage() {
 
   /* ── 渲染分支 ── */
   let content: ReactNode;
-  if (loading) {
+  if (loading && !photos) {
     content = <ReaderLoadingScreen />;
-  } else if (error) {
+  } else if (!loading && error) {
     content =
       isJmApiError(error) && error.code === JM_ERROR_CODES.NOT_FOUND ? (
-        <ChapterNotFoundCard />
+        <ChapterNotFoundCard onBack={handleBack} />
       ) : (
         <FullScreenShell>
           <JmErrorCard error={error} onRetry={() => setRetryTick((t) => t + 1)} />
         </FullScreenShell>
       );
   } else if (!photos || pages.length === 0) {
-    content = <EmptyChapterCard />;
+    content = <EmptyChapterCard onBack={handleBack} />;
   } else {
     content = (
       <div
         onErrorCapture={handleImageErrorCapture}
-        className={`reader-shell h-dvh w-full overflow-hidden overflow-x-hidden transition-colors duration-300 ${
+        className={`reader-shell relative h-dvh w-full overflow-hidden overflow-x-hidden overscroll-y-contain transition-colors duration-300 ${
           readerTheme === "day" ? "bg-gray-100" : "bg-[#050505]"
         }`}
       >
@@ -549,20 +572,42 @@ export default function JmReaderPage() {
             工具栏可见时整体上移,避免两个 FAB 压在工具栏底栏与翻页热区之间 */}
         <JmDownloadFab
           comic={{
-            aid: photos.aid || aidParam,
-            title: photos.title || "JM 漫画",
+            aid: effectiveAid,
+            title: albumTitle || photos.title || "JM 漫画",
             currentPid: pid,
             currentTitle: photos.title,
           }}
           label="批量下载"
-          className={`fixed left-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-[bottom,transform] duration-200 active:scale-95 ${
-            toolbarVisible ? "bottom-24" : "bottom-5"
+          raised={toolbarVisible}
+          className={`relative flex h-11 w-11 items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-[opacity,transform] duration-200 active:scale-95 ${
+            toolbarVisible ? "opacity-100" : "opacity-40 hover:opacity-100"
           } ${
             readerTheme === "day"
               ? "border-black/[0.06] bg-white/85 text-gray-700 shadow-black/10"
               : "border-white/[0.08] bg-zinc-900/85 text-white/80 shadow-black/40"
           }`}
         />
+
+        {/* 章节切换过渡浮层:保留上一章画面并轻度压暗,避免弱网切章白屏闪烁 */}
+        {loading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed inset-0 z-50 flex flex-col bg-black/45 backdrop-blur-[2px]"
+          >
+            <div className="flex h-12 shrink-0 items-center border-b border-white/[0.08] bg-zinc-950/85 px-4 backdrop-blur-md">
+              <span className="truncate text-sm font-medium text-white/90">
+                {albumTitle || photos.title || "正在切换章节"}
+              </span>
+            </div>
+            <div className="flex flex-1 items-center justify-center">
+              <div className="inline-flex items-center gap-2.5 rounded-full border border-white/10 bg-zinc-900/90 px-4 py-2 text-xs font-medium text-white/90 shadow-xl backdrop-blur-md">
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/20 border-t-white/80" />
+                正在切换章节…
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

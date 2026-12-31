@@ -16,6 +16,7 @@ import { usePrivacyMode } from "@/hooks/usePrivacyMode";
 import { resolveJmUrl } from "@/lib/jm/config";
 import { JmCover } from "@/components/jm/LetterCover";
 import { useJmBatchSelection } from "@/components/jm/download/BatchDownload";
+import { JmQuickDownloadButton } from "@/components/jm/download/QuickDownloadButton";
 import type { JmComicItem } from "@/lib/jm/types";
 
 function trimTrailingZero(s: string): string {
@@ -45,42 +46,60 @@ export function JmComicCard({ comic }: { comic: JmComicItem }) {
 
   return (
     <div className="group flex min-w-0 flex-col">
-      <Link
-        href={detailHref}
-        className="block"
-        aria-label={comic.title}
-        onClick={(e) => {
-          // 多选模式下封面点击 = 切换选中,不跳转(标题仍可进详情)
-          if (selecting && batch) {
-            e.preventDefault();
-            batch.toggle(comic.aid);
-          }
-        }}
-      >
-        <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-muted/10">
-          {/* 无封面/加载失败 → 标题首字字母封面;按下时轻微回弹,给触屏一点反馈 */}
-          <JmCover
-            src={coverUrl}
-            title={comic.title}
-            blurred={shouldBlur}
-            className="transition-transform duration-300 group-hover:scale-105 group-active:scale-[0.98]"
-          />
-          {selecting && (
-            <span
-              className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md border shadow-sm ${
-                checked ? "border-accent bg-accent text-white" : "border-white/60 bg-black/40"
-              }`}
-            >
-              {checked && <Check className="h-4 w-4" />}
-            </span>
-          )}
-          {comic.updateAt && (
-            <span className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] leading-none text-white/90">
-              {comic.updateAt}
-            </span>
-          )}
-        </div>
-      </Link>
+      <div className="relative">
+        <Link
+          href={detailHref}
+          className="block"
+          aria-label={comic.title}
+          onClick={(e) => {
+            // 多选模式下封面点击 = 切换选中,不跳转(标题仍可进详情)
+            if (selecting && batch) {
+              e.preventDefault();
+              batch.toggle(comic.aid);
+            }
+          }}
+        >
+          <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-muted/10">
+            {/* 无封面/加载失败 → 标题首字字母封面;按下时轻微回弹,给触屏一点反馈 */}
+            <JmCover
+              src={coverUrl}
+              title={comic.title}
+              blurred={shouldBlur}
+              className="transition-transform duration-300 group-hover:scale-105 group-active:scale-[0.98]"
+            />
+            {selecting && (
+              <span
+                className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md border shadow-sm ${
+                  checked ? "border-accent bg-accent text-white" : "border-white/60 bg-black/40"
+                }`}
+              >
+                {checked && <Check className="h-4 w-4" />}
+              </span>
+            )}
+            {comic.updateAt && (
+              <span className="absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] leading-none text-white/90">
+                {comic.updateAt}
+              </span>
+            )}
+          </div>
+        </Link>
+        {!selecting && (
+          <div
+            className="absolute right-1.5 top-1.5 z-10"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            <JmQuickDownloadButton
+              aid={comic.aid}
+              title={comic.title}
+              author={comic.author}
+              compact
+            />
+          </div>
+        )}
+      </div>
 
       <div className="mt-2 min-w-0">
         <Link

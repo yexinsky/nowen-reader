@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocation } from "react-router-dom";
-import { LayoutDashboard, BookMarked, Settings, Layers, Globe2, Palette } from "lucide-react";
+import { LayoutDashboard, BookMarked, Settings, Layers, Globe2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useAuth } from "@/lib/auth-context";
+import { getLastOnlineSourceHref } from "@/components/OnlineSourceSwitch";
 
 type NavItem = {
   href: string;
@@ -59,6 +60,12 @@ export default function MobileBottomNav() {
 
   const shouldHide = !isMobile || isReaderPage || isComicDetailPage || isLoginPage || !user;
 
+  const onlineHref = matchPrefix(pathname, "/pica")
+    ? "/pica"
+    : matchPrefix(pathname, "/jm")
+      ? "/jm"
+      : getLastOnlineSourceHref();
+
   const navItems: NavItem[] = [
     {
       href: "/",
@@ -73,17 +80,11 @@ export default function MobileBottomNav() {
       match: (p) => matchPrefix(p, "/books"),
     },
     {
-      href: "/jm",
+      href: onlineHref,
       icon: Globe2,
       label: "在线",
-      // 搜索结果/周榜/收藏/历史/标签等二级页都归属「在线」
-      match: (p) => matchPrefix(p, "/jm"),
-    },
-    {
-      href: "/pica",
-      icon: Palette,
-      label: "哔咔",
-      match: (p) => matchPrefix(p, "/pica"),
+      // JM / 哔咔及其搜索、周榜、收藏、历史、标签等二级页统一归属「在线」
+      match: (p) => matchPrefix(p, "/jm") || matchPrefix(p, "/pica"),
     },
     // 合集——仅管理员可见
     ...(isAdmin

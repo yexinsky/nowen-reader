@@ -22,6 +22,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { PageContent, PageHeader } from "@/components/PageHeader";
+import { OnlineSourceSwitch } from "@/components/OnlineSourceSwitch";
 import { PicaDownloadTasksButton } from "@/components/pica/download/DownloadTasks";
 import { PicaErrorCard, PicaGate } from "@/components/pica/PicaGate";
 import { PicaComicCard } from "@/components/pica/ComicCard";
@@ -64,7 +65,12 @@ export default function PicaHomePage() {
         description="每周热门 · 日榜 · 月榜 · 神魔推荐"
         icon={Compass}
         width="management"
-        actions={<PicaDownloadTasksButton />}
+        actions={
+          <>
+            <OnlineSourceSwitch active="pica" />
+            <PicaDownloadTasksButton />
+          </>
+        }
       />
       <PageContent width="management">
         <PicaGate>
